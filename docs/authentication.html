@@ -71,6 +71,7 @@
       <h3>Código Completo de Conexão (TypeScript / ES Modules)</h3>
       <pre><code>import makeWASocket, {
   useSecureAuthState,
+  fetchLatestWaWebVersion,
   shouldReconnect,
   isLoggedOut,
   DisconnectError
@@ -81,9 +82,14 @@ async function connectToWhatsApp() {
   // 1. Carrega ou cria credenciais em pasta protegida (opcionalmente com senha)
   const auth = await useSecureAuthState('./auth_info', 'minha-chave-mestra-secreta')
 
-  // 2. Inicializa o cliente WhatsApp
+  // 2. Consulta dinamicamente a versão mais recente do WhatsApp Web (com fallback automático)
+  const { version, isLatest } = await fetchLatestWaWebVersion()
+  console.log(`WhatsApp Web v${version.join('.')} (mais recente: ${isLatest})`)
+
+  // 3. Inicializa o cliente WhatsApp
   const sock = makeWASocket({
     auth,
+    version,
     // printQRInTerminal: true // Opcional: renderização automática nativa
   })
 

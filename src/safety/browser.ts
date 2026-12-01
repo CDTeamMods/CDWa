@@ -13,19 +13,19 @@ export const MODERN_BROWSERS: BrowserConfig[] = [
   {
     name: 'Chrome Windows',
     browser: 'Chrome',
-    version: '131.0.6778.86',
+    version: '158.0.8127.89',
     os: 'Windows 11',
   },
   {
     name: 'Chrome macOS',
     browser: 'Chrome',
-    version: '131.0.6778.86',
-    os: 'macOS Sonoma',
+    version: '158.0.8127.89',
+    os: 'macOS Sequoia',
   },
   {
     name: 'Edge Windows',
     browser: 'Microsoft Edge',
-    version: '131.0.2903.70',
+    version: '158.0.4370.45',
     os: 'Windows 11',
   },
 ]
@@ -61,9 +61,14 @@ export class BrowserProfile {
    * ```
    */
   static getUserAgent(profile: BrowserConfig = this.getRandomProfile()): string {
+    const edgeSuffix = profile.browser.toLowerCase().includes('edge') ? ` Edg/${profile.version}` : ''
+    const chromeVersion = profile.browser.toLowerCase().includes('edge')
+      ? `${profile.version.split('.')[0]}.0.0.0`
+      : profile.version
+
     if (profile.os.includes('Windows')) {
-      return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${profile.version} Safari/537.36`
+      return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36${edgeSuffix}`
     }
-    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${profile.version} Safari/537.36`
+    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36${edgeSuffix}`
   }
 }

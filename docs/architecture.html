@@ -53,8 +53,9 @@
         O CDWA se conecta via WebSocket seguro e realiza imediatamente o handshake <strong>Noise_XX_25519_AESGCM_SHA256</strong>:
       </p>
       <ul>
-        <li><strong>Prólogo Oficial</strong>: <code>WA\x06\x02</code> prefixado no pacote de saudação.</li>
+        <li><strong>Prólogo Oficial</strong>: <code>WA\x06\x03</code> (dicionário v3) prefixado no pacote de saudação.</li>
         <li><strong>Chaves Efêmeras</strong>: Geração de par de chaves Curve25519 para garantir que sessões passadas não possam ser descriptografadas (Perfect Forward Secrecy).</li>
+        <li><strong>ClientPayload Protobuf</strong>: Envio da versão atualizada do WhatsApp Web (<code>[2, 3000, 1056755207]</code> ou resolvida dinamicamente via <code>fetchLatestWaWebVersion()</code>).</li>
         <li><strong>Cifras Simétricas</strong>: Divisão em <code>writeCipher</code> e <code>readCipher</code> com Nonce sequencial de 64-bit para evitar ataques de repetição.</li>
       </ul>
 

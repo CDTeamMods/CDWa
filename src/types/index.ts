@@ -98,11 +98,31 @@ export interface AuthenticationState {
 }
 
 /**
+ * Tupla de versão do cliente WhatsApp Web no formato `[major, minor, patch]`.
+ *
+ * @example `[2, 3000, 1056755207]`
+ */
+export type WAVersion = [number, number, number]
+
+/**
+ * Tupla de descrição do navegador anunciada no handshake: `[sistemaOperacional, navegador, versao]`.
+ *
+ * @example `['Windows', 'Chrome', '158.0.8127.89']`
+ */
+export type WABrowserDescription = [string, string, string]
+
+/**
  * Opções de configuração do cliente `WhatsAppClient` e `WhatsAppSocket`.
  */
 export interface SocketConfig {
   /** URL do endpoint WebSocket do WhatsApp (Padrão: `wss://web.whatsapp.com/ws/chat`) */
   waWebSocketUrl?: string
+  /** Versão do WhatsApp Web enviada no ClientPayload do handshake (ex: `[2, 3000, 1056755207]`) */
+  version?: WAVersion
+  /** Identificação do navegador no formato `[os, browser, version]` (ex: `['Windows', 'Chrome', '158.0.8127.89']`) */
+  browser?: WABrowserDescription
+  /** Código ISO 3166-1 alpha-2 do país do cliente (Padrão: `'BR'`) */
+  countryCode?: string
   /** Tempo limite de conexão em milissegundos (Padrão: 20000ms) */
   connectTimeoutMs?: number
   /** Intervalo entre pings de keep-alive em milissegundos (Padrão: 30000ms) */

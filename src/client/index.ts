@@ -78,6 +78,7 @@ export class WhatsAppClient extends EventEmitter {
   public setAuthState(auth: AuthenticationState): void {
     this.auth = auth
     this.signal = new SignalEngine(auth.keys)
+    this.socket.setAuthState(auth)
   }
 
   /**
@@ -378,4 +379,11 @@ export {
   shouldReconnect,
   isLoggedOut,
   getDisconnectStatusCode,
+  DEFAULT_WA_VERSION,
+  DEFAULT_WA_BROWSER,
+  WA_WEB_SW_URL,
+  fetchLatestWaWebVersion,
+  formatWAVersion,
+  buildClientPayload,
+  type WAVersionFetchResult,
 } from '../socket/index.js'

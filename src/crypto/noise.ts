@@ -8,9 +8,14 @@ import type { KeyPair } from '../types/index.js'
 export const NOISE_PROTOCOL_NAME = 'Noise_XX_25519_AESGCM_SHA256'
 
 /**
- * Cabeçalho e prólogo oficial do WhatsApp para o handshake Noise ("WA\x06\x02").
+ * Versão atual do dicionário WABinary utilizado no cabeçalho Noise do WhatsApp Web.
  */
-export const WA_NOISE_HEADER = new Uint8Array([87, 65, 6, 2]) // "WA\x06\x02"
+export const WA_DICT_VERSION = 3
+
+/**
+ * Cabeçalho e prólogo oficial do WhatsApp para o handshake Noise ("WA\x06\x03").
+ */
+export const WA_NOISE_HEADER = new Uint8Array([87, 65, 6, WA_DICT_VERSION]) // "WA\x06\x03"
 
 /**
  * Estado da cifra simétrica do Noise com contador sequencial (Nonce).

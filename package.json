@@ -1,6 +1,6 @@
 {
   "name": "@cdteam/cdwa",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Modern, highly secure and modular WhatsApp Web Multi-Device protocol engine for Node.js and TypeScript",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -102,7 +102,7 @@
     "tsup": "^8.3.5",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.1"
   },
   "engines": {
     "node": ">=18.0.0"

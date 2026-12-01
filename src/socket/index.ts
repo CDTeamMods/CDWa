@@ -2,10 +2,21 @@ import WebSocket from 'ws'
 import { EventEmitter } from 'events'
 import { NoiseHandshake, NoiseCipherState } from '../crypto/noise.js'
 import { BinaryProtocol } from '../binary/index.js'
+import { BrowserProfile } from '../safety/browser.js'
 import { DisconnectError } from './errors.js'
-import type { SocketConfig, ConnectionState, ConnectionUpdate, BinaryNode, KeyPair } from '../types/index.js'
+import { DEFAULT_WA_VERSION, buildClientPayload } from './version.js'
+import type {
+  SocketConfig,
+  ConnectionState,
+  ConnectionUpdate,
+  BinaryNode,
+  KeyPair,
+  WAVersion,
+  AuthenticationState,
+} from '../types/index.js'
 
 export * from './errors.js'
+export * from './version.js'
 
 /**
  * URL padrão do endpoint WebSocket do WhatsApp Web.
@@ -39,10 +50,27 @@ export class WhatsAppSocket extends EventEmitter {
     super()
     this.config = {
       waWebSocketUrl: DEFAULT_WA_WS_URL,
+      version: DEFAULT_WA_VERSION,
       connectTimeoutMs: 20000,
       keepAliveIntervalMs: 30000,
       ...config,
     }
+  }
+
+  /**
+   * Retorna a versão do WhatsApp Web configurada para este socket.
+   */
+  get waVersion(): WAVersion {
+    return this.config.version ?? DEFAULT_WA_VERSION
+  }
+
+  /**
+   * Atualiza o estado de autenticação associado à configuração do socket.
+   *
+   * @param auth - Estado de autenticação contendo credenciais e armazenamento de chaves.
+   */
+  setAuthState(auth: AuthenticationState): void {
+    this.config.auth = auth
   }
 
   /**
@@ -91,8 +119,7 @@ export class WhatsAppSocket extends EventEmitter {
     this.ws = new WebSocket(wsUrl, {
       origin: 'https://web.whatsapp.com',
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'User-Agent': BrowserProfile.getUserAgent(),
       },
     })
 
@@ -174,8 +201,8 @@ export class WhatsAppSocket extends EventEmitter {
       // 1. Processa resposta do servidor (Server Hello)
       this.noise.processServerHello(frame)
 
-      // 2. Monta o payload do cliente (Client Payload com versão e credenciais)
-      const clientPayload = new Uint8Array([0]) // Payload inicial mínimo
+      // 2. Monta o payload Protobuf do cliente (ClientPayload com versão do WhatsApp Web e credenciais)
+      const clientPayload = buildClientPayload(this.config)
       const finish = this.noise.finishHandshake(clientPayload)
 
       this.writeCipher = finish.writeCipher
