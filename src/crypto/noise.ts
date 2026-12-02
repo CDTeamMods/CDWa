@@ -1,3 +1,4 @@
+import protobuf from 'protobufjs'
 import { CryptoEngine } from './index.js'
 import { sha256 } from '@noble/hashes/sha256'
 import type { KeyPair } from '../types/index.js'
@@ -16,6 +17,111 @@ export const WA_DICT_VERSION = 3
  * Cabeçalho e prólogo oficial do WhatsApp para o handshake Noise ("WA\x06\x03").
  */
 export const WA_NOISE_HEADER = new Uint8Array([87, 65, 6, WA_DICT_VERSION]) // "WA\x06\x03"
+
+/**
+ * Encapsula um payload binário com cabeçalho de tamanho de 3 bytes Big Endian
+ * (e prólogo opcional, como `WA_NOISE_HEADER` na primeira mensagem do handshake).
+ *
+ * @param payload - Bytes do payload a enquadrar.
+ * @param prefix - Prefixo opcional (ex: `WA_NOISE_HEADER`).
+ * @returns Frame binário pronto para envio no WebSocket do WhatsApp.
+ */
+export function frameNoisePayload(payload: Uint8Array, prefix?: Uint8Array): Uint8Array {
+  const prefixLen = prefix ? prefix.length : 0
+  const length = payload.length
+  const frame = new Uint8Array(prefixLen + 3 + length)
+  if (prefix) {
+    frame.set(prefix, 0)
+  }
+  frame[prefixLen] = (length >> 16) & 0xff
+  frame[prefixLen + 1] = (length >> 8) & 0xff
+  frame[prefixLen + 2] = length & 0xff
+  frame.set(payload, prefixLen + 3)
+  return frame
+}
+
+function encodeClientHelloHandshake(ephemeral: Uint8Array): Uint8Array {
+  // HandshakeMessage { ClientHello clientHello = 2; }
+  // ClientHello { bytes ephemeral = 1; }
+  const clientHelloWriter = protobuf.Writer.create()
+  clientHelloWriter.uint32((1 << 3) | 2).bytes(ephemeral)
+
+  const handshakeWriter = protobuf.Writer.create()
+  handshakeWriter.uint32((2 << 3) | 2).bytes(clientHelloWriter.finish())
+  return handshakeWriter.finish()
+}
+
+function decodeServerHelloHandshake(payload: Uint8Array): {
+  ephemeral: Uint8Array
+  static: Uint8Array
+  payload: Uint8Array
+} {
+  // HandshakeMessage { ServerHello serverHello = 3; }
+  // ServerHello { bytes ephemeral = 1; bytes static = 2; bytes payload = 3; }
+  const reader = protobuf.Reader.create(payload)
+  let serverHelloBytes: Uint8Array | null = null
+
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const fieldNumber = tag >>> 3
+    if (fieldNumber === 3 && (tag & 7) === 2) {
+      serverHelloBytes = reader.bytes()
+    } else {
+      reader.skipType(tag & 7)
+    }
+  }
+
+  if (!serverHelloBytes) {
+    throw new Error('Missing serverHello in WhatsApp HandshakeMessage')
+  }
+
+  const shReader = protobuf.Reader.create(serverHelloBytes)
+  let ephemeral = new Uint8Array(0)
+  let serverStatic = new Uint8Array(0)
+  let certPayload = new Uint8Array(0)
+
+  while (shReader.pos < shReader.len) {
+    const tag = shReader.uint32()
+    const fieldNumber = tag >>> 3
+    if (fieldNumber === 1 && (tag & 7) === 2) {
+      ephemeral = shReader.bytes()
+    } else if (fieldNumber === 2 && (tag & 7) === 2) {
+      serverStatic = shReader.bytes()
+    } else if (fieldNumber === 3 && (tag & 7) === 2) {
+      certPayload = shReader.bytes()
+    } else {
+      shReader.skipType(tag & 7)
+    }
+  }
+
+  if (ephemeral.length !== 32) {
+    throw new Error(`Invalid ServerHello ephemeral key length: expected 32, got ${ephemeral.length}`)
+  }
+  if (serverStatic.length < 48) {
+    throw new Error(`Invalid ServerHello static key length: expected at least 48, got ${serverStatic.length}`)
+  }
+
+  return {
+    ephemeral,
+    static: serverStatic,
+    payload: certPayload,
+  }
+}
+
+function encodeClientFinishHandshake(
+  encryptedStatic: Uint8Array,
+  encryptedPayload: Uint8Array
+): Uint8Array {
+  // HandshakeMessage { ClientFinish clientFinish = 4; }
+  // ClientFinish { bytes static = 1; bytes payload = 2; }
+  const clientFinishWriter = protobuf.Writer.create()
+  clientFinishWriter.uint32((1 << 3) | 2).bytes(encryptedStatic)
+  clientFinishWriter.uint32((2 << 3) | 2).bytes(encryptedPayload)
+
+  const handshakeWriter = protobuf.Writer.create()
+  handshakeWriter.uint32((4 << 3) | 2).bytes(clientFinishWriter.finish())
+  return handshakeWriter.finish()
+}
 
 /**
  * Estado da cifra simétrica do Noise com contador sequencial (Nonce).
@@ -101,8 +207,9 @@ export class NoiseCipherState {
   private generateNonceBuffer(nonce: number): Uint8Array {
     const buffer = new Uint8Array(12)
     const view = new DataView(buffer.buffer)
-    // Nonce no formato 64-bit integer nos últimos 8 bytes
-    view.setUint32(8, nonce, false)
+    // 4 bytes zerados + inteiro 64-bit Big Endian nos últimos 8 bytes
+    view.setUint32(4, Math.floor(nonce / 0x100000000), false)
+    view.setUint32(8, nonce >>> 0, false)
     return buffer
   }
 }
@@ -110,10 +217,10 @@ export class NoiseCipherState {
 /**
  * Máquina de estado do Noise XX Handshake para o WhatsApp Web.
  *
- * Executa as 3 etapas de troca de chaves:
- * 1. -> e (envio da chave efêmera com cabeçalho WA)
- * 2. <- e, ee, s, es (recebimento do Server Hello)
- * 3. -> s, se (envio da chave estática e payload do cliente, derivando as chaves de transporte)
+ * Executa as 3 etapas de troca de chaves encapsuladas em Protobuf `HandshakeMessage`:
+ * 1. -> e (ClientHello precedido pelo prólogo WA e tamanho de 3 bytes)
+ * 2. <- e, ee, s, es (ServerHello recebido do servidor)
+ * 3. -> s, se (ClientFinish com chave estática e ClientPayload, derivando chaves de transporte)
  */
 export class NoiseHandshake {
   private symmetricState: {
@@ -135,11 +242,20 @@ export class NoiseHandshake {
     this.localStatic = localStaticKey
     this.localEphemeral = CryptoEngine.generateKeyPair()
 
-    // Inicialização do estado simétrico com o nome do protocolo
-    const protocolHash = sha256(new TextEncoder().encode(NOISE_PROTOCOL_NAME))
+    // Especificação Noise (Seção 5.2): nomes <= 32 bytes são preenchidos com zeros à direita;
+    // nomes > 32 bytes são reduzidos via SHA-256.
+    const protocolNameBytes = new TextEncoder().encode(NOISE_PROTOCOL_NAME)
+    let initialHash: Uint8Array
+    if (protocolNameBytes.length <= 32) {
+      initialHash = new Uint8Array(32)
+      initialHash.set(protocolNameBytes, 0)
+    } else {
+      initialHash = sha256(protocolNameBytes)
+    }
+
     this.symmetricState = {
-      h: new Uint8Array(protocolHash),
-      ck: new Uint8Array(protocolHash),
+      h: new Uint8Array(initialHash),
+      ck: new Uint8Array(initialHash),
       cipher: new NoiseCipherState(),
     }
 
@@ -175,28 +291,39 @@ export class NoiseHandshake {
   }
 
   /**
-   * Passo 1: Inicia o Handshake enviando a chave efêmera local (`e`) precedida pelo prólogo `WA_NOISE_HEADER`.
+   * Passo 1: Inicia o Handshake enviando o prólogo `WA_NOISE_HEADER` + frame de 3 bytes +
+   * Protobuf `HandshakeMessage.clientHello` com a chave efêmera local (`e`).
    *
-   * @returns Buffer contendo o cabeçalho e a chave pública efêmera local.
+   * @returns Frame binário pronto para envio ao servidor WhatsApp Web.
    */
   startHandshake(): Uint8Array {
     this.mixHash(this.localEphemeral.public)
-    // O payload inicial consiste no prólogo do WhatsApp + a chave efêmera
-    const message = new Uint8Array(WA_NOISE_HEADER.length + this.localEphemeral.public.length)
-    message.set(WA_NOISE_HEADER, 0)
-    message.set(this.localEphemeral.public, WA_NOISE_HEADER.length)
-    return message
+    const handshakePayload = encodeClientHelloHandshake(this.localEphemeral.public)
+    return frameNoisePayload(handshakePayload, WA_NOISE_HEADER)
   }
 
   /**
-   * Passo 2: Processa a resposta do servidor WhatsApp (Server Hello: `e`, `ee`, `s`, `es`).
+   * Passo 2: Processa a resposta do servidor WhatsApp (Protobuf `HandshakeMessage.serverHello`: `e`, `ee`, `s`, `es`).
+   *
+   * Aceita tanto o payload Protobuf desenquadrado quanto um frame completo precedido pelo tamanho de 3 bytes.
    *
    * @param serverBuffer - Resposta binária enviada pelo servidor.
-   * @returns Payload descriptografado emitido pelo servidor.
+   * @returns Payload descriptografado (certificado Noise) emitido pelo servidor.
    */
   processServerHello(serverBuffer: Uint8Array): Uint8Array {
-    // Extrai a chave efêmera remota (primeiros 32 bytes)
-    this.remoteEphemeral = serverBuffer.slice(0, 32)
+    let handshakePayload = serverBuffer
+    if (serverBuffer.length >= 3) {
+      const framedLen =
+        (serverBuffer[0]! << 16) | (serverBuffer[1]! << 8) | serverBuffer[2]!
+      if (framedLen === serverBuffer.length - 3) {
+        handshakePayload = serverBuffer.slice(3)
+      }
+    }
+
+    const serverHello = decodeServerHelloHandshake(handshakePayload)
+
+    // e: Chave efêmera remota (32 bytes)
+    this.remoteEphemeral = serverHello.ephemeral
     this.mixHash(this.remoteEphemeral)
 
     // ee: Diffie-Hellman entre as duas chaves efêmeras
@@ -204,28 +331,35 @@ export class NoiseHandshake {
     this.mixKey(ee)
 
     // s: Chave estática encriptada do servidor (48 bytes = 32 bytes de chave + 16 bytes auth tag do AES-GCM)
-    const encryptedStatic = serverBuffer.slice(32, 80)
-    this.remoteStatic = this.symmetricState.cipher.decryptWithAd(this.symmetricState.h, encryptedStatic)
+    const encryptedStatic = serverHello.static
+    this.remoteStatic = this.symmetricState.cipher.decryptWithAd(
+      this.symmetricState.h,
+      encryptedStatic
+    )
     this.mixHash(encryptedStatic)
 
     // es: Diffie-Hellman entre a chave efêmera local e a chave estática do servidor
     const es = CryptoEngine.sharedKey(this.localEphemeral.private, this.remoteStatic)
     this.mixKey(es)
 
-    // Payload final criptografado da resposta do servidor
-    const encryptedPayload = serverBuffer.slice(80)
-    const decryptedPayload = this.symmetricState.cipher.decryptWithAd(this.symmetricState.h, encryptedPayload)
+    // Payload final criptografado da resposta do servidor (NoiseCertificate)
+    const encryptedPayload = serverHello.payload
+    const decryptedPayload = this.symmetricState.cipher.decryptWithAd(
+      this.symmetricState.h,
+      encryptedPayload
+    )
     this.mixHash(encryptedPayload)
 
     return decryptedPayload
   }
 
   /**
-   * Passo 3: Envia a resposta final de autenticação do cliente (`s`, `se` + payload).
+   * Passo 3: Envia a resposta final de autenticação do cliente (`s`, `se` + `ClientPayload`)
+   * encapsulada em Protobuf `HandshakeMessage.clientFinish` com cabeçalho de 3 bytes.
    * Deriva as chaves simétricas finais de transporte para leitura e escrita.
    *
-   * @param payload - Dados de identificação do cliente e versão da aplicação.
-   * @returns Objeto com a mensagem final de handshake (`handshakeMessage`) e os cipher states de leitura (`readCipher`) e escrita (`writeCipher`).
+   * @param payload - Dados de identificação do cliente e versão da aplicação (`ClientPayload`).
+   * @returns Objeto com o frame final de handshake (`handshakeMessage`) e os cipher states de leitura (`readCipher`) e escrita (`writeCipher`).
    * @throws {Error} Se a chave efêmera remota não tiver sido recebida no passo 2.
    */
   finishHandshake(payload: Uint8Array): {
@@ -234,7 +368,10 @@ export class NoiseHandshake {
     readCipher: NoiseCipherState
   } {
     // s: Encripta nossa chave estática de identidade
-    const encryptedStatic = this.symmetricState.cipher.encryptWithAd(this.symmetricState.h, this.localStatic.public)
+    const encryptedStatic = this.symmetricState.cipher.encryptWithAd(
+      this.symmetricState.h,
+      this.localStatic.public
+    )
     this.mixHash(encryptedStatic)
 
     // se: Diffie-Hellman entre nossa chave estática e a efêmera do servidor
@@ -244,14 +381,16 @@ export class NoiseHandshake {
     const se = CryptoEngine.sharedKey(this.localStatic.private, this.remoteEphemeral)
     this.mixKey(se)
 
-    // Encripta o payload final (contendo informações de registro/login)
-    const encryptedPayload = this.symmetricState.cipher.encryptWithAd(this.symmetricState.h, payload)
+    // Encripta o payload final (ClientPayload Protobuf)
+    const encryptedPayload = this.symmetricState.cipher.encryptWithAd(
+      this.symmetricState.h,
+      payload
+    )
     this.mixHash(encryptedPayload)
 
-    // Mensagem de envio: [encryptedStatic (48b)] + [encryptedPayload]
-    const handshakeMessage = new Uint8Array(encryptedStatic.length + encryptedPayload.length)
-    handshakeMessage.set(encryptedStatic, 0)
-    handshakeMessage.set(encryptedPayload, encryptedStatic.length)
+    // Encapsula em Protobuf HandshakeMessage.clientFinish + 3 bytes de tamanho
+    const finishPayload = encodeClientFinishHandshake(encryptedStatic, encryptedPayload)
+    const handshakeMessage = frameNoisePayload(finishPayload)
 
     // Divide a chaining key em 2 chaves finais de transporte (Split)
     const transportKeys = CryptoEngine.deriveKey(new Uint8Array(0), '', this.symmetricState.ck, 64)

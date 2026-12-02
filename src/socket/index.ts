@@ -1,6 +1,7 @@
 import WebSocket from 'ws'
 import { EventEmitter } from 'events'
-import { NoiseHandshake, NoiseCipherState } from '../crypto/noise.js'
+import { inflateSync } from 'zlib'
+import { NoiseHandshake, NoiseCipherState, frameNoisePayload } from '../crypto/noise.js'
 import { BinaryProtocol } from '../binary/index.js'
 import { BrowserProfile } from '../safety/browser.js'
 import { DisconnectError } from './errors.js'
@@ -40,6 +41,7 @@ export class WhatsAppSocket extends EventEmitter {
   private writeCipher: NoiseCipherState | null = null
   private readCipher: NoiseCipherState | null = null
   private isHandshakeComplete = false
+  private incomingBuffer: Uint8Array = new Uint8Array(0)
 
   /**
    * Cria uma nova instância do gerenciador de socket WebSocket.
@@ -111,6 +113,7 @@ export class WhatsAppSocket extends EventEmitter {
     this.isHandshakeComplete = false
     this.writeCipher = null
     this.readCipher = null
+    this.incomingBuffer = new Uint8Array(0)
     this.noise = new NoiseHandshake(staticKey)
 
     this.updateConnection({ connection: 'connecting' })
@@ -163,35 +166,75 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Processa frames brutos recebidos via WebSocket, delegando para handshake ou descriptografia WABinary.
+   * Processa chunks brutos recebidos via WebSocket, reassemblando frames com cabeçalho de 3 bytes
+   * Big Endian e delegando para o handshake Noise ou descriptografia WABinary.
    *
-   * @param frame - Bytes recebidos no frame do WebSocket.
+   * @param chunk - Bytes recebidos no evento `message` do WebSocket.
    * @internal
    */
-  private handleIncomingFrame(frame: Uint8Array): void {
-    if (!this.isHandshakeComplete) {
-      this.handleHandshakeFrame(frame)
-      return
-    }
+  private handleIncomingFrame(chunk: Uint8Array): void {
+    if (chunk.length === 0) return
 
-    // Após o handshake, os frames de dados possuem 3 bytes de tamanho + payload encriptado
-    if (this.readCipher && frame.length > 3) {
-      const ciphertext = frame.slice(3)
-      const decrypted = this.readCipher.decryptWithAd(new Uint8Array(0), ciphertext)
+    const merged = new Uint8Array(this.incomingBuffer.length + chunk.length)
+    merged.set(this.incomingBuffer, 0)
+    merged.set(chunk, this.incomingBuffer.length)
+    this.incomingBuffer = merged
 
-      try {
-        const node = BinaryProtocol.decode(decrypted)
-        this.emit('node', node)
-      } catch (err) {
-        this.emit('error', new Error(`Failed to decode WABinary stanza: ${(err as Error).message}`))
+    while (this.incomingBuffer.length >= 3) {
+      const frameLength =
+        (this.incomingBuffer[0]! << 16) |
+        (this.incomingBuffer[1]! << 8) |
+        this.incomingBuffer[2]!
+
+      if (this.incomingBuffer.length < 3 + frameLength) {
+        break
       }
+
+      const framePayload = this.incomingBuffer.slice(3, 3 + frameLength)
+      this.incomingBuffer = this.incomingBuffer.slice(3 + frameLength)
+
+      if (!this.isHandshakeComplete) {
+        this.handleHandshakeFrame(framePayload)
+        if (!this.isHandshakeComplete) {
+          return
+        }
+      } else {
+        this.handleEncryptedFrame(framePayload)
+      }
+    }
+  }
+
+  /**
+   * Descriptografa um frame pós-handshake, aplica descompressão zlib quando sinalizada pelo byte de flags
+   * e decodifica a stanza WABinary resultante.
+   *
+   * @param ciphertext - Payload cifrado extraído após o cabeçalho de 3 bytes.
+   * @internal
+   */
+  private handleEncryptedFrame(ciphertext: Uint8Array): void {
+    if (!this.readCipher || ciphertext.length === 0) return
+
+    try {
+      const decrypted = this.readCipher.decryptWithAd(new Uint8Array(0), ciphertext)
+      if (decrypted.length === 0) return
+
+      const flags = decrypted[0]!
+      let payload = decrypted.slice(1)
+      if ((flags & 2) !== 0) {
+        payload = new Uint8Array(inflateSync(payload))
+      }
+
+      const node = BinaryProtocol.decode(payload)
+      this.emit('node', node)
+    } catch (err) {
+      this.emit('error', new Error(`Failed to decode WABinary stanza: ${(err as Error).message}`))
     }
   }
 
   /**
    * Conclui as etapas de handshake com os dados recebidos do servidor do WhatsApp.
    *
-   * @param frame - Frame com o Server Hello recebido.
+   * @param frame - Payload Protobuf do Server Hello recebido (após remoção do tamanho de 3 bytes).
    * @internal
    */
   private handleHandshakeFrame(frame: Uint8Array): void {
@@ -209,11 +252,13 @@ export class WhatsAppSocket extends EventEmitter {
       this.readCipher = finish.readCipher
       this.isHandshakeComplete = true
 
-      // Envia a resposta final do handshake
+      // Envia a resposta final do handshake (framed Protobuf ClientFinish)
       this.sendRaw(finish.handshakeMessage)
 
-      // Conexão segura estabelecida
-      this.updateConnection({ connection: 'open' })
+      // Quando usado diretamente sem estado de autenticação gerenciado pelo WhatsAppClient, marca como aberto
+      if (!this.config.auth) {
+        this.updateConnection({ connection: 'open' })
+      }
       this.emit('handshake.complete')
     } catch (err) {
       this.emit('error', new Error(`Noise Handshake failed: ${(err as Error).message}`))
@@ -237,16 +282,13 @@ export class WhatsAppSocket extends EventEmitter {
     }
 
     const encodedNode = BinaryProtocol.encode(node)
-    const encrypted = this.writeCipher.encryptWithAd(new Uint8Array(0), encodedNode)
+    // Byte de flags (0x00 = não comprimido) exigido pelo transporte Noise do WhatsApp Web
+    const flaggedPayload = new Uint8Array(1 + encodedNode.length)
+    flaggedPayload[0] = 0
+    flaggedPayload.set(encodedNode, 1)
 
-    // Formata o frame com 3 bytes de tamanho (Big Endian)
-    const length = encrypted.length
-    const frame = new Uint8Array(3 + length)
-    frame[0] = (length >> 16) & 0xff
-    frame[1] = (length >> 8) & 0xff
-    frame[2] = length & 0xff
-    frame.set(encrypted, 3)
-
+    const encrypted = this.writeCipher.encryptWithAd(new Uint8Array(0), flaggedPayload)
+    const frame = frameNoisePayload(encrypted)
     this.sendRaw(frame)
   }
 
@@ -376,6 +418,7 @@ export class WhatsAppSocket extends EventEmitter {
     this.writeCipher = null
     this.readCipher = null
     this.noise = null
+    this.incomingBuffer = new Uint8Array(0)
     if (this.ws) {
       const ws = this.ws
       this.ws = null

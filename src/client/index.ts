@@ -147,6 +147,7 @@ export class WhatsAppClient extends EventEmitter {
   private isLoggingOut = false
   private mediaConnCache: MediaConnectionInfo | null = null
   private preKeyUploadChain: Promise<void> = Promise.resolve()
+  private qrTimer: NodeJS.Timeout | null = null
 
   /**
    * Alias de acesso ao estado de autenticação (compatível com `sock.authState` do Baileys).
@@ -243,6 +244,9 @@ export class WhatsAppClient extends EventEmitter {
    */
   private setupListeners(): void {
     this.socket.on('connection.update', (update: ConnectionUpdate) => {
+      if (update.connection === 'close') {
+        this.clearQrTimer()
+      }
       if (this.isLoggingOut && update.connection === 'close') {
         return
       }
@@ -264,7 +268,8 @@ export class WhatsAppClient extends EventEmitter {
 
   /**
    * Disparado após a conclusão bem-sucedida do handshake criptografado Noise.
-   * Determina se é necessário solicitar pareamento via QR Code ou abrir a conexão.
+   * Quando já registrado, abre a conexão; caso contrário aguarda o servidor enviar
+   * a stanza `<iq type="set" xmlns="md"><pair-device>` com os tokens de QR Code.
    *
    * @internal
    */
@@ -278,37 +283,75 @@ export class WhatsAppClient extends EventEmitter {
       this.emit('connection.update', { connection: 'open', isNewLogin: false })
       return
     }
+  }
 
-    // Se o cliente ainda não está registrado nem aguardando pareamento por telefone, solicita QR Code
-    if (!this.auth.creds.pairingCode) {
-      await this.requestQRCode()
+  /**
+   * Cancela o temporizador de rotação de QR Codes pendentes.
+   *
+   * @internal
+   */
+  private clearQrTimer(): void {
+    if (this.qrTimer) {
+      clearTimeout(this.qrTimer)
+      this.qrTimer = null
     }
   }
 
   /**
-   * Envia uma stanza IQ solicitando referência para geração do QR Code de pareamento.
+   * Emite o QR Code formatado no padrão oficial do WhatsApp Web e agenda a rotação
+   * para os demais tokens `<ref>` fornecidos pelo servidor.
    *
+   * @param refs - Lista de tokens `ref` enviados na stanza `pair-device`.
    * @internal
    */
-  private async requestQRCode(): Promise<void> {
-    if (!this.auth) return
+  private scheduleQrRefs(refs: string[]): void {
+    if (!this.auth || refs.length === 0) return
 
-    const pairNode = BinaryProtocol.createNode(
-      'iq',
-      {
-        to: 's.whatsapp.net',
-        type: 'set',
-        xmlns: 'pair-device',
-        id: `pair-${Date.now()}`,
-      },
-      [
-        BinaryProtocol.createNode('pair-device', {}, [
-          BinaryProtocol.createNode('ref', {}, undefined),
-        ]),
-      ]
-    )
+    this.clearQrTimer()
+    const remaining = [...refs]
+    const auth = this.auth
 
-    this.socket.sendNode(pairNode)
+    const emitNextQr = (isFirst: boolean) => {
+      const ref = remaining.shift()
+      if (!ref || auth.creds.registered) {
+        this.clearQrTimer()
+        return
+      }
+
+      const pubKey = Buffer.from(auth.creds.signedIdentityKey.public).toString('base64')
+      const noisePub = Buffer.from(auth.creds.noiseKey.public).toString('base64')
+
+      // Formato padrão do QR Code do WhatsApp Web: ref,noisePublicKey,identityPublicKey,advSecretKey
+      const qrString = `${ref},${noisePub},${pubKey},${auth.creds.advSecretKey}`
+      this.emit('connection.update', { qr: qrString })
+
+      if (this.config.printQRInTerminal) {
+        import('qrcode-terminal')
+          .then((qrcode) => {
+            const qrGen =
+              (
+                qrcode as unknown as {
+                  default?: { generate: (text: string, opts?: { small: boolean }) => void }
+                  generate: (text: string, opts?: { small: boolean }) => void
+                }
+              ).default || qrcode
+            qrGen.generate(qrString, { small: true })
+          })
+          .catch(() => {
+            console.log('📌 QR Code gerado:', qrString)
+            console.log(
+              '💡 Dica: instale `qrcode-terminal` (npm install qrcode-terminal) para renderizar o QR Code graficamente no terminal.'
+            )
+          })
+      }
+
+      if (remaining.length > 0) {
+        this.qrTimer = setTimeout(() => emitNextQr(false), isFirst ? 60000 : 20000)
+        this.qrTimer.unref?.()
+      }
+    }
+
+    emitNextQr(true)
   }
 
   /**
@@ -419,31 +462,36 @@ export class WhatsAppClient extends EventEmitter {
   private handleIncomingNode(node: BinaryNode): void {
     this.emit('raw.node', node)
 
-    // Trata resposta de pareamento (QR Code)
-    if (node.tag === 'iq' && node.attrs.type === 'result') {
+    // Trata stanza de pareamento (QR Code): o servidor WhatsApp envia `<iq type="set" xmlns="md"><pair-device><ref>...</ref></pair-device></iq>`
+    if (node.tag === 'iq' && (node.attrs.type === 'set' || node.attrs.type === 'result')) {
       const pairDevice = BinaryProtocol.getChildNode(node, 'pair-device')
-      if (pairDevice) {
-        const refNode = BinaryProtocol.getChildNode(pairDevice, 'ref')
-        if (refNode && typeof refNode.content === 'string' && this.auth) {
-          const ref = refNode.content
-          const pubKey = Buffer.from(this.auth.creds.signedIdentityKey.public).toString('base64')
-          const noisePub = Buffer.from(this.auth.creds.noiseKey.public).toString('base64')
-          
-          // Formato padrão do QR Code do WhatsApp Web: ref,noisePublicKey,identityPublicKey,advSecretKey
-          const qrString = `${ref},${noisePub},${pubKey},${this.auth.creds.advSecretKey}`
-          this.emit('connection.update', { qr: qrString })
-
-          if (this.config.printQRInTerminal) {
-            import('qrcode-terminal')
-              .then((qrcode) => {
-                const qrGen = (qrcode as unknown as { default?: { generate: (text: string, opts?: { small: boolean }) => void }; generate: (text: string, opts?: { small: boolean }) => void }).default || qrcode
-                qrGen.generate(qrString, { small: true })
+      if (pairDevice && this.auth) {
+        if (node.attrs.type === 'set' && node.attrs.id !== undefined) {
+          try {
+            this.socket.sendNode(
+              BinaryProtocol.createNode('iq', {
+                to: 's.whatsapp.net',
+                type: 'result',
+                id: String(node.attrs.id),
               })
-              .catch(() => {
-                console.log('📌 QR Code gerado:', qrString)
-                console.log('💡 Dica: instale `qrcode-terminal` (npm install qrcode-terminal) para renderizar o QR Code graficamente no terminal.')
-              })
+            )
+          } catch {
+            // Ignora quando disparado em testes unitários sem socket ativo
           }
+        }
+
+        const refs = BinaryProtocol.getChildrenNodes(pairDevice, 'ref')
+          .map((refNode) => {
+            if (typeof refNode.content === 'string') return refNode.content
+            if (refNode.content instanceof Uint8Array) {
+              return new TextDecoder().decode(refNode.content)
+            }
+            return ''
+          })
+          .filter((ref) => ref.length > 0)
+
+        if (refs.length > 0) {
+          this.scheduleQrRefs(refs)
         }
       }
     }
@@ -751,6 +799,7 @@ export class WhatsAppClient extends EventEmitter {
    * @internal
    */
   private async handlePairSuccess(iqNode: BinaryNode, pairSuccessNode: BinaryNode): Promise<void> {
+    this.clearQrTimer()
     if (this.auth) {
       const deviceNode = BinaryProtocol.getChildNode(pairSuccessNode, 'device')
       const bizNode = BinaryProtocol.getChildNode(pairSuccessNode, 'biz')
@@ -1657,6 +1706,7 @@ export class WhatsAppClient extends EventEmitter {
    * ```
    */
   disconnect(error?: DisconnectError | Error): void {
+    this.clearQrTimer()
     this.socket.disconnect(error)
   }
 }

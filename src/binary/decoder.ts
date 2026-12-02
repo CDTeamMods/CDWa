@@ -1,11 +1,12 @@
-import { WABinaryConstants, SINGLE_BYTE_TOKENS } from './constants.js'
+import { WABinaryConstants, SINGLE_BYTE_TOKENS, DOUBLE_BYTE_TOKENS } from './constants.js'
 import type { BinaryNode, BinaryNodeAttributes } from '../types/index.js'
 
 /**
- * Decodificador de stanzas do WhatsApp a partir de fluxos de bytes WABinary.
+ * Decodificador de stanzas do WhatsApp a partir de fluxos de bytes WABinary v3.
  *
- * Lê a representação compactada em árvore do WhatsApp, resolvendo os tokens de dicionário
- * e gerando estruturas tipadas `BinaryNode`.
+ * Lê a representação compactada em árvore do WhatsApp, resolvendo tokens simples e duplos,
+ * JIDs compactados (`JID_PAIR`, `AD_JID`, `FB_JID`, `INTEROP_JID`), strings empacotadas
+ * (`HEX_8`, `NIBBLE_8`) e payloads binários (`BINARY_8`, `BINARY_20`, `BINARY_32`).
  */
 export class BinaryDecoder {
   private buffer: Uint8Array = new Uint8Array(0)
@@ -17,11 +18,6 @@ export class BinaryDecoder {
    * @param buffer - Dados binários brutos do frame WABinary recebido.
    * @returns Nó raiz decodificado com suas propriedades e filhos.
    * @throws {Error} Se o buffer contiver tokens inválidos ou chegar a um fim prematuro.
-   * @example
-   * ```ts
-   * const decoder = new BinaryDecoder()
-   * const node = decoder.decode(bytes)
-   * ```
    */
   decode(buffer: Uint8Array): BinaryNode {
     this.buffer = buffer
@@ -29,13 +25,6 @@ export class BinaryDecoder {
     return this.readNode()
   }
 
-  /**
-   * Lê o próximo byte único do buffer e avança o cursor.
-   *
-   * @returns Valor do byte (0-255).
-   * @throws {Error} Caso atinja o fim inesperado do buffer (EOF).
-   * @internal
-   */
   private readByte(): number {
     if (this.offset >= this.buffer.length) {
       throw new Error(`Unexpected EOF in WABinary stream at offset ${this.offset}`)
@@ -45,56 +34,38 @@ export class BinaryDecoder {
     return b
   }
 
-  /**
-   * Lê uma fatia de bytes contíguos do buffer.
-   *
-   * @param length - Quantidade de bytes a serem lidos.
-   * @returns Fatiamento `Uint8Array` dos bytes lidos.
-   * @throws {Error} Caso a quantidade solicitada exceda o restante do buffer.
-   * @internal
-   */
   private readBytes(length: number): Uint8Array {
     if (this.offset + length > this.buffer.length) {
-      throw new Error(`Buffer underrun: requested ${length} bytes, have ${this.buffer.length - this.offset}`)
+      throw new Error(
+        `Buffer underrun: requested ${length} bytes, have ${this.buffer.length - this.offset}`
+      )
     }
     const slice = this.buffer.slice(this.offset, this.offset + length)
     this.offset += length
     return slice
   }
 
-  /**
-   * Lê um inteiro de 16 bits (Big Endian) a partir dos próximos 2 bytes.
-   *
-   * @returns Inteiro de 16 bits.
-   * @internal
-   */
   private readInt16(): number {
     const b0 = this.readByte()
     const b1 = this.readByte()
     return (b0 << 8) | b1
   }
 
-  /**
-   * Lê um inteiro de 32 bits (Big Endian) a partir dos próximos 4 bytes.
-   *
-   * @returns Inteiro de 32 bits.
-   * @internal
-   */
+  private readInt20(): number {
+    const b0 = this.readByte()
+    const b1 = this.readByte()
+    const b2 = this.readByte()
+    return ((b0 & 0x0f) << 16) | (b1 << 8) | b2
+  }
+
   private readInt32(): number {
     const b0 = this.readByte()
     const b1 = this.readByte()
     const b2 = this.readByte()
     const b3 = this.readByte()
-    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0
   }
 
-  /**
-   * Lê o marcador de lista e retorna a quantidade de itens que ela contém.
-   *
-   * @returns Quantidade de elementos na lista.
-   * @throws {Error} Se o byte de marcação não corresponder a uma lista válida.
-   * @internal
-   */
   private readListSize(): number {
     const tag = this.readByte()
     if (tag === WABinaryConstants.LIST_EMPTY) {
@@ -109,42 +80,136 @@ export class BinaryDecoder {
     throw new Error(`Invalid list tag byte: ${tag}`)
   }
 
-  /**
-   * Lê e decodifica uma string a partir do buffer (seja via token indexado ou payload UTF-8 em BINARY_8/32).
-   *
-   * @returns String decodificada.
-   * @throws {Error} Se a tag de string for desconhecida.
-   * @internal
-   */
+  private unpackNibble(value: number): string {
+    if (value >= 0 && value <= 9) {
+      return String.fromCharCode(48 + value)
+    }
+    if (value === 10) return '-'
+    if (value === 11) return '.'
+    if (value === 15) return ''
+    throw new Error(`Invalid nibble value: ${value}`)
+  }
+
+  private unpackHex(value: number): string {
+    if (value >= 0 && value <= 9) {
+      return String.fromCharCode(48 + value)
+    }
+    if (value >= 10 && value <= 15) {
+      return String.fromCharCode(65 + (value - 10))
+    }
+    throw new Error(`Invalid hex nibble value: ${value}`)
+  }
+
+  private readPacked8(tag: number): string {
+    const startByte = this.readByte()
+    const byteCount = startByte & 0x7f
+    const isHex = tag === WABinaryConstants.HEX_8
+    let result = ''
+
+    for (let i = 0; i < byteCount; i++) {
+      const curByte = this.readByte()
+      const high = (curByte & 0xf0) >>> 4
+      const low = curByte & 0x0f
+      if (isHex) {
+        result += this.unpackHex(high) + this.unpackHex(low)
+      } else {
+        result += this.unpackNibble(high) + this.unpackNibble(low)
+      }
+    }
+
+    if ((startByte & 0x80) !== 0) {
+      result = result.slice(0, result.length - 1)
+    }
+
+    return result
+  }
+
+  private readStringFromChars(length: number): string {
+    const bytes = this.readBytes(length)
+    return new TextDecoder().decode(bytes)
+  }
+
   private readString(): string {
     const tag = this.readByte()
 
-    if (tag < SINGLE_BYTE_TOKENS.length && SINGLE_BYTE_TOKENS[tag]) {
-      return SINGLE_BYTE_TOKENS[tag]!
+    if (tag === WABinaryConstants.LIST_EMPTY) {
+      return ''
     }
 
-    if (tag === WABinaryConstants.BINARY_8) {
-      const length = this.readByte()
-      const bytes = this.readBytes(length)
-      return new TextDecoder().decode(bytes)
+    if (tag > 0 && tag < SINGLE_BYTE_TOKENS.length) {
+      return SINGLE_BYTE_TOKENS[tag] ?? ''
     }
 
-    if (tag === WABinaryConstants.BINARY_32) {
-      const length = this.readInt32()
-      const bytes = this.readBytes(length)
-      return new TextDecoder().decode(bytes)
-    }
+    switch (tag) {
+      case WABinaryConstants.DICTIONARY_0:
+      case WABinaryConstants.DICTIONARY_1:
+      case WABinaryConstants.DICTIONARY_2:
+      case WABinaryConstants.DICTIONARY_3: {
+        const dictIdx = tag - WABinaryConstants.DICTIONARY_0
+        const tokenIdx = this.readByte()
+        const token = DOUBLE_BYTE_TOKENS[dictIdx]?.[tokenIdx]
+        if (token === undefined) {
+          throw new Error(`Invalid double-byte token: dict=${dictIdx}, index=${tokenIdx}`)
+        }
+        return token
+      }
 
-    throw new Error(`Unsupported string tag: ${tag} at offset ${this.offset - 1}`)
+      case WABinaryConstants.BINARY_8:
+        return this.readStringFromChars(this.readByte())
+
+      case WABinaryConstants.BINARY_20:
+        return this.readStringFromChars(this.readInt20())
+
+      case WABinaryConstants.BINARY_32:
+        return this.readStringFromChars(this.readInt32())
+
+      case WABinaryConstants.JID_PAIR: {
+        const user = this.readString()
+        const server = this.readString()
+        return user ? `${user}@${server}` : server
+      }
+
+      case WABinaryConstants.AD_JID: {
+        const domainType = this.readByte()
+        const device = this.readByte()
+        const user = this.readString()
+        const server =
+          domainType === 1
+            ? 'lid'
+            : domainType === 128
+              ? 'hosted'
+              : domainType === 129
+                ? 'hosted.lid'
+                : 's.whatsapp.net'
+        return device > 0 ? `${user}:${device}@${server}` : `${user}@${server}`
+      }
+
+      case WABinaryConstants.FB_JID: {
+        const user = this.readString()
+        const device = this.readInt16()
+        const server = this.readString()
+        return device > 0 ? `${user}:${device}@${server}` : `${user}@${server}`
+      }
+
+      case WABinaryConstants.INTEROP_JID: {
+        const user = this.readString()
+        const device = this.readInt16()
+        const integrator = this.readInt16()
+        const server = this.readString()
+        return device > 0
+          ? `${integrator}-${user}:${device}@${server}`
+          : `${integrator}-${user}@${server}`
+      }
+
+      case WABinaryConstants.NIBBLE_8:
+      case WABinaryConstants.HEX_8:
+        return this.readPacked8(tag)
+
+      default:
+        throw new Error(`Unsupported string tag: ${tag} at offset ${this.offset - 1}`)
+    }
   }
 
-  /**
-   * Reconstrói um `BinaryNode` a partir da lista codificada em WABinary.
-   *
-   * @returns O nó reconstruído com tag, atributos e conteúdo filho.
-   * @throws {Error} Se o nó estiver vazio ou for inválido.
-   * @internal
-   */
   private readNode(): BinaryNode {
     const listSize = this.readListSize()
     if (listSize === 0) {
@@ -178,9 +243,18 @@ export class BinaryDecoder {
           children.push(this.readNode())
         }
         content = children
-      } else if (peekByte === WABinaryConstants.BINARY_8 || peekByte === WABinaryConstants.BINARY_32) {
+      } else if (
+        peekByte === WABinaryConstants.BINARY_8 ||
+        peekByte === WABinaryConstants.BINARY_20 ||
+        peekByte === WABinaryConstants.BINARY_32
+      ) {
         const nextTag = this.readByte()
-        const length = nextTag === WABinaryConstants.BINARY_8 ? this.readByte() : this.readInt32()
+        const length =
+          nextTag === WABinaryConstants.BINARY_8
+            ? this.readByte()
+            : nextTag === WABinaryConstants.BINARY_20
+              ? this.readInt20()
+              : this.readInt32()
         content = this.readBytes(length)
       } else {
         content = this.readString()
