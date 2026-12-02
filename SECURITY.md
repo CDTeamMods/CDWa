@@ -1,52 +1,53 @@
-# Política de Segurança (Security Policy) 🛡️
+# Security Policy 🛡️
 
-A segurança e a integridade criptográfica são os pilares fundamentais do **CDWA**. Levamos a sério a proteção das chaves de identidade, tokens de sessão e a privacidade das mensagens trafegadas no protocolo.
+Security and cryptographic integrity are fundamental pillars of **CDWA**. We take the protection of identity keys, session tokens, and the privacy of messages transmitted over the protocol seriously.
 
 ---
 
-## 📦 Versões Suportadas
+## 📦 Supported Versions
 
-Apenas as versões mais recentes recebem ativamente correções de segurança e patches criptográficos:
+Only the latest versions actively receive security fixes and cryptographic patches:
 
-| Versão | Suporte a Patches de Segurança |
+| Version | Security Patch Support |
 | :--- | :--- |
-| `0.1.x` | :white_check_mark: Suportada (Versão Atual) |
+| `0.3.x` (Current) | ✅ |
+| `< 0.3.0` | ❌ |
 
 ---
 
-## 🚨 Relatando uma Vulnerabilidade (Reporting a Vulnerability)
+## 🚨 Reporting a Vulnerability
 
-Se você descobriu uma falha de segurança, vazamento de memória criptográfica, vulnerabilidade no handshake do Noise Protocol ou brecha no armazenamento de credenciais, **por favor, não abra uma Issue pública no GitHub**.
+If you have discovered a security flaw, cryptographic memory leak, vulnerability in the Noise Protocol handshake, or weakness in credential storage, **please do not open a public GitHub Issue**.
 
-### 1. Canal Recomendado: GitHub Private Vulnerability Reporting
-A forma mais segura e direta de relatar é utilizando o recurso nativo do GitHub:
-1. Acesse a aba **Security** no topo do repositório.
-2. Clique em **Advisories** no menu lateral esquerdo.
-3. Clique no botão verde **"Report a vulnerability"**.
+### 1. Recommended Channel: GitHub Private Vulnerability Reporting
+The safest and most direct way to report a vulnerability is by using GitHub's native feature:
+1. Open the **Security** tab at the top of the repository.
+2. Click **Advisories** in the left-hand sidebar.
+3. Click the green **"Report a vulnerability"** button.
 
-Esse mecanismo abre uma discussão privada e criptografada entre você e os mantenedores do projeto, permitindo a colaboração direta no patch antes da divulgação pública.
+This opens a private, encrypted discussion between you and the project maintainers, allowing direct collaboration on a patch before public disclosure.
 
-### 2. O que incluir no seu relatório:
-Para nos ajudar a reproduzir e corrigir a falha o mais rápido possível, inclua:
-* Descrição clara da vulnerabilidade e o impacto potencial.
-* Passo a passo ou código de prova de conceito (PoC) para reprodução.
-* Versão do Node.js, sistema operacional e versão instalada do CDWA.
-* Possíveis soluções ou sugestões de mitigação (se você tiver uma proposta de correção).
+### 2. What to Include in Your Report:
+To help us reproduce and fix the issue as quickly as possible, please include:
+* A clear description of the vulnerability and its potential impact.
+* Step-by-step instructions or Proof of Concept (PoC) code to reproduce it.
+* Your Node.js version, operating system, and installed version of CDWA.
+* Possible fixes or mitigation suggestions (if you have a proposed solution).
 
-### 3. Prazos e Compromisso de Resposta (SLA):
-* **Confirmação inicial de recebimento**: em até **48 horas**.
-* **Avaliação de impacto e triagem**: em até **5 dias úteis**.
-* **Lançamento de patch corretivo**: prioridade máxima com liberação imediata de nova versão no NPM e créditos ao pesquisador no *Advisory* de lançamento (caso deseje ser reconhecido).
+### 3. Response Timelines & Commitment (SLA):
+* **Initial acknowledgment**: within **48 hours**.
+* **Impact assessment and triage**: within **5 business days**.
+* **Fix release**: top priority, with immediate publication of a new version to npm and credit to the researcher in the release *Advisory* (if you wish to be credited).
 
 ---
 
-## 🔒 Boas Práticas de Segurança para Usuários
+## 🔒 Security Best Practices for Users
 
-Ao desenvolver bots ou automações com o CDWA, siga estas recomendações para manter suas credenciais seguras:
+When developing bots or automations with CDWA, follow these recommendations to keep your credentials secure:
 
-1. **Use Criptografia At-Rest**:
-   Utilize sempre o `useSecureAuthState(caminho, senhaMestra)` fornecendo uma senha forte ou chave vinda de variáveis de ambiente (`process.env.SESSION_ENCRYPTION_KEY`). Isso garante que os arquivos `.json` gravados no disco fiquem protegidos com **AES-256-GCM**.
-2. **Nunca comite pastas de autenticação**:
-   Certifique-se de que a pasta onde as credenciais são salvas (ex: `auth_info/`, `creds/`) esteja listada no seu arquivo `.gitignore`.
-3. **Mantenha as dependências atualizadas**:
-   Execute periodicamente `npm audit` e atualize para as versões mais recentes do pacote.
+1. **Use At-Rest Encryption**:
+   Always use `useSecureAuthState(path, masterPassphrase)` with a strong passphrase or key loaded from environment variables (`process.env.SESSION_ENCRYPTION_KEY`). This ensures that `.json` files written to disk remain protected with **AES-256-GCM**.
+2. **Never commit authentication folders**:
+   Make sure the folder where credentials are stored (e.g., `auth_info/`, `creds/`) is listed in your `.gitignore` file.
+3. **Keep dependencies up to date**:
+   Periodically run `npm audit` and update to the latest package versions.

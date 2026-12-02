@@ -251,6 +251,81 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
+   * Envia uma stanza IQ e aguarda a resposta correspondente do servidor (identificada pelo mesmo `id`).
+   *
+   * @param node - Stanza `BinaryNode` (tipicamente `<iq>`) a ser enviada.
+   * @param timeoutMs - Tempo máximo de espera pela resposta em milissegundos (Padrão: 10000ms).
+   * @returns A stanza `BinaryNode` de resposta retornada pelo servidor.
+   * @throws {Error} Em caso de timeout, fechamento do socket ou resposta `<iq type="error">`.
+   */
+  async query(node: BinaryNode, timeoutMs = 10000): Promise<BinaryNode> {
+    const id =
+      node.attrs.id !== undefined && String(node.attrs.id).length > 0
+        ? String(node.attrs.id)
+        : `iq-${Date.now()}-${Math.floor(Math.random() * 100000)}`
+
+    const nodeWithId: BinaryNode =
+      node.attrs.id === id ? node : { ...node, attrs: { ...node.attrs, id } }
+
+    return new Promise<BinaryNode>((resolve, reject) => {
+      let settled = false
+
+      const cleanupListeners = () => {
+        clearTimeout(timer)
+        this.off('node', onNode)
+        this.off('connection.update', onConnectionUpdate)
+      }
+
+      const onNode = (incoming: BinaryNode) => {
+        if (String(incoming.attrs.id ?? '') !== id) {
+          return
+        }
+        if (settled) return
+        settled = true
+        cleanupListeners()
+
+        if (incoming.attrs.type === 'error') {
+          const errorChild = BinaryProtocol.getChildNode(incoming, 'error')
+          const code = errorChild?.attrs.code ?? incoming.attrs.code ?? 'unknown'
+          const text = errorChild?.attrs.text ?? 'IQ query failed'
+          reject(new Error(`WhatsApp IQ error (${code}): ${text}`))
+          return
+        }
+
+        resolve(incoming)
+      }
+
+      const onConnectionUpdate = (update: ConnectionUpdate) => {
+        if (update.connection === 'close' && !settled) {
+          settled = true
+          cleanupListeners()
+          reject(new Error('WebSocket closed while awaiting IQ response'))
+        }
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanupListeners()
+        reject(new Error(`IQ query "${id}" timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      this.on('node', onNode)
+      this.on('connection.update', onConnectionUpdate)
+
+      try {
+        this.sendNode(nodeWithId)
+      } catch (err) {
+        if (!settled) {
+          settled = true
+          cleanupListeners()
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      }
+    })
+  }
+
+  /**
    * Envia dados binários diretamente pelo socket WebSocket subjacente.
    *
    * @param data - Bytes a serem transmitidos.
@@ -291,7 +366,7 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Limpa recursos internos, timers e listeners da conexão atual.
+   * Limpa recursos internos, timers e listeners da conexão atual e fecha o WebSocket caso ainda esteja aberto.
    *
    * @internal
    */
@@ -302,21 +377,40 @@ export class WhatsAppSocket extends EventEmitter {
     this.readCipher = null
     this.noise = null
     if (this.ws) {
-      this.ws.removeAllListeners()
+      const ws = this.ws
       this.ws = null
+      ws.removeAllListeners()
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close()
+        } catch {
+          // Ignora erros de fechamento quando o socket já está sendo encerrado
+        }
+      }
     }
   }
 
   /**
    * Encerra a conexão WebSocket e emite status de conexão fechada.
    *
+   * @param error - Erro de desconexão opcional a ser propagado em `lastDisconnect.error`.
    * @example
    * ```ts
    * socket.disconnect()
    * ```
    */
-  disconnect(): void {
+  disconnect(error?: DisconnectError | Error): void {
     this.cleanup()
-    this.updateConnection({ connection: 'close' })
+    this.updateConnection({
+      connection: 'close',
+      ...(error
+        ? {
+            lastDisconnect: {
+              error,
+              date: error instanceof DisconnectError ? error.date : new Date(),
+            },
+          }
+        : {}),
+    })
   }
 }

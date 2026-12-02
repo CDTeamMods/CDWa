@@ -1,15 +1,46 @@
+import type { RemotePreKeyBundle } from '../signal/index.js'
+import type { MediaType, EncryptedMediaResult, MediaUploadResult } from './media.js'
+import type { WAMessageContent, WAMessageKey } from './proto.js'
+
 /**
  * Tipos e interfaces de conteúdo de mensagens para o CDWA.
  */
 
 /**
- * Mensagem de texto simples com suporte opcional a menções (@usuário).
+ * Metadados de prévia de link (OpenGraph / Link Preview) enviados em mensagens de texto.
+ * Aceita tanto chaves camelCase (`matchedText`, `canonicalUrl`) quanto o formato Baileys (`matched-text`, `canonical-url`).
+ */
+export interface LinkPreviewInput {
+  /** URL original do link */
+  url?: string
+  /** Texto/URL correspondente no corpo da mensagem (formato Baileys) */
+  'matched-text'?: string
+  /** Texto/URL correspondente no corpo da mensagem */
+  matchedText?: string
+  /** URL canônica resolvida (formato Baileys) */
+  'canonical-url'?: string
+  /** URL canônica resolvida */
+  canonicalUrl?: string
+  /** Título exibido no card de preview */
+  title?: string
+  /** Descrição exibida no card de preview */
+  description?: string
+  /** Miniatura JPEG (Buffer, Uint8Array ou string base64) */
+  jpegThumbnail?: Uint8Array | Buffer | string
+  /** URL original da miniatura (opcional) */
+  originalThumbnailUrl?: string
+}
+
+/**
+ * Mensagem de texto simples com suporte opcional a menções (@usuário) e prévia de link (`linkPreview`).
  */
 export interface TextMessageContent {
   /** Texto da mensagem */
   text: string
   /** Lista de JIDs mencionados no corpo da mensagem */
   mentions?: string[]
+  /** Metadados de prévia de link (OpenGraph); informe `null` para desativar explicitamente */
+  linkPreview?: LinkPreviewInput | null
 }
 
 /**
@@ -31,12 +62,20 @@ export type MediaData = Uint8Array | Buffer | MediaUploadSource
  * Mensagem de imagem com legenda opcional.
  */
 export interface ImageMessageContent {
-  /** Buffer, Uint8Array ou URL da imagem */
+  /** Buffer, Uint8Array, URL ou Stream da imagem */
   image: MediaData
   /** Legenda da imagem */
   caption?: string
   /** Tipo MIME da imagem (padrão: `image/jpeg`) */
   mimetype?: string
+  /** Largura da imagem em pixels (opcional) */
+  width?: number
+  /** Altura da imagem em pixels (opcional) */
+  height?: number
+  /** Miniatura JPEG em bytes (opcional) */
+  jpegThumbnail?: Uint8Array | Buffer
+  /** Enviar como visualização única */
+  viewOnce?: boolean
   /** JIDs mencionados na legenda */
   mentions?: string[]
 }
@@ -45,16 +84,26 @@ export interface ImageMessageContent {
  * Mensagem de vídeo com legenda e opções de reprodução como GIF ou nota de vídeo circular (PTV).
  */
 export interface VideoMessageContent {
-  /** Buffer, Uint8Array ou URL do vídeo */
+  /** Buffer, Uint8Array, URL ou Stream do vídeo */
   video: MediaData
   /** Legenda do vídeo */
   caption?: string
   /** Tipo MIME do vídeo (padrão: `video/mp4`) */
   mimetype?: string
+  /** Duração do vídeo em segundos (opcional) */
+  seconds?: number
   /** Reproduzir automaticamente em loop como GIF */
   gifPlayback?: boolean
   /** Nota de vídeo circular (Push to Video - PTV) */
   ptv?: boolean
+  /** Largura do vídeo em pixels (opcional) */
+  width?: number
+  /** Altura do vídeo em pixels (opcional) */
+  height?: number
+  /** Miniatura JPEG em bytes (opcional) */
+  jpegThumbnail?: Uint8Array | Buffer
+  /** Enviar como visualização única */
+  viewOnce?: boolean
   /** JIDs mencionados na legenda */
   mentions?: string[]
 }
@@ -63,19 +112,39 @@ export interface VideoMessageContent {
  * Mensagem de áudio ou nota de voz (PTT).
  */
 export interface AudioMessageContent {
-  /** Buffer, Uint8Array ou URL do áudio */
+  /** Buffer, Uint8Array, URL ou Stream do áudio */
   audio: MediaData
   /** Tipo MIME do áudio (ex: `audio/ogg; codecs=opus` para notas de voz ou `audio/mp4`) */
   mimetype?: string
   /** `true` para exibir como nota de voz gravada pelo usuário (PTT com microfone azul) */
   ptt?: boolean
+  /** Duração do áudio em segundos (exibida no player de nota de voz PTT) */
+  seconds?: number
+  /** Forma de onda (waveform) opcional em bytes para notas de voz PTT */
+  waveform?: Uint8Array
+}
+
+/**
+ * Mensagem de figurinha (Sticker em formato WebP).
+ */
+export interface StickerMessageContent {
+  /** Buffer, Uint8Array, URL ou Stream da figurinha */
+  sticker: MediaData
+  /** Tipo MIME da figurinha (padrão: `image/webp`) */
+  mimetype?: string
+  /** Largura da figurinha em pixels (padrão: 512) */
+  width?: number
+  /** Altura da figurinha em pixels (padrão: 512) */
+  height?: number
+  /** Indica se a figurinha é animada */
+  isAnimated?: boolean
 }
 
 /**
  * Mensagem de documento/arquivo genérico (PDF, ZIP, DOCX, etc).
  */
 export interface DocumentMessageContent {
-  /** Buffer, Uint8Array ou URL do arquivo */
+  /** Buffer, Uint8Array, URL ou Stream do arquivo */
   document: MediaData
   /** Tipo MIME do documento (obrigatório, ex: `application/pdf`) */
   mimetype: string
@@ -83,6 +152,10 @@ export interface DocumentMessageContent {
   fileName?: string
   /** Legenda descritiva do arquivo */
   caption?: string
+  /** Número de páginas (opcional, ex.: PDFs) */
+  pageCount?: number
+  /** Miniatura JPEG em bytes (opcional) */
+  jpegThumbnail?: Uint8Array | Buffer
 }
 
 /**
@@ -157,11 +230,20 @@ export type AnyMessageContent =
   | ImageMessageContent
   | VideoMessageContent
   | AudioMessageContent
+  | StickerMessageContent
   | DocumentMessageContent
   | LocationMessageContent
   | ContactMessageContent
   | ContactsArrayMessageContent
   | ReactionMessageContent
+
+/**
+ * Callback responsável por fazer upload de mídia criptografada para os servidores CDN da Meta.
+ */
+export type MediaUploadFn = (
+  encrypted: EncryptedMediaResult,
+  mediaType: MediaType
+) => Promise<MediaUploadResult>
 
 /**
  * Opções complementares de envio de mensagens.
@@ -175,8 +257,29 @@ export interface MessageOptions {
       fromMe?: boolean
       participant?: string
     }
-    message?: Record<string, unknown>
+    message?: WAMessageContent | Record<string, unknown>
   }
-  /** Timestamp Unix personalizado para a mensagem */
+  /** Timestamp Unix personalizado (em segundos) para a mensagem */
   timestamp?: number
+  /** Identificador personalizado para a mensagem (opcional) */
+  messageId?: string
+  /** Bundle público X3DH opcional do destinatário para iniciar uma nova sessão 1:1 sem consulta IQ adicional */
+  remoteBundle?: RemotePreKeyBundle
+  /** Função customizada de upload para CDN da Meta (por padrão utiliza `sock.waUploadToServer`) */
+  uploadMedia?: MediaUploadFn
+}
+
+/**
+ * Resultado padronizado retornado por `sock.sendMessage(...)`.
+ * Combina a chave `key` + `messageTimestamp` (compatível com Baileys) com `messageId` (retrocompatível com CDWA).
+ */
+export interface SendMessageResult {
+  /** Identificador único da mensagem gerada */
+  messageId: string
+  /** Chave estruturada da mensagem enviada (`{ id, remoteJid, fromMe: true }`) */
+  key: WAMessageKey
+  /** Timestamp Unix (em segundos) do envio da mensagem */
+  messageTimestamp: number
+  /** Conteúdo Protobuf `WAProto.Message` efetivamente cifrado e enviado (incluindo `url` e `directPath` de mídia) */
+  message: WAMessageContent
 }

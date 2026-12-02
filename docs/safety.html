@@ -11,7 +11,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -84,9 +84,9 @@
       <pre><code>// Marca mensagem como lida (double blue ticks)
 await sock.readMessages([{ remoteJid: jid, id: 'ID_DA_MENSAGEM' }])</code></pre>
 
-      <h3>4. Fingerprint de Navegador Atualizada</h3>
+      <h3>4. Fingerprint de Navegador e Versão do WhatsApp Web Atualizados</h3>
       <p>
-        O CDWA se conecta simulando as versões mais recentes do Google Chrome (v131+) no Windows 11 e macOS, eliminando rejeições de protocolo por cliente desatualizado.
+        O CDWA se conecta simulando as versões mais recentes do <strong>Google Chrome (v158+)</strong> e <strong>Microsoft Edge (v158+)</strong> no Windows 11 e macOS Sequoia, além de enviar o <code>ClientPayload</code> Protobuf com a versão atualizada do WhatsApp Web (resolvida dinamicamente com <code>fetchLatestWaWebVersion()</code>), eliminando rejeições de protocolo por cliente desatualizado.
       </p>
 
       <h2>Como Configurar os Recursos de Segurança</h2>

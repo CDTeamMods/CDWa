@@ -1,6 +1,6 @@
 {
   "name": "@cdteam/cdwa",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Modern, highly secure and modular WhatsApp Web Multi-Device protocol engine for Node.js and TypeScript",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -59,6 +59,7 @@
     "example": "tsx examples/example.ts",
     "example:js": "node examples/example.js",
     "example:cjs": "node examples/example.cjs",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build"
   },
   "keywords": [

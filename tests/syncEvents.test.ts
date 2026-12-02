@@ -1,0 +1,442 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { promises as fs } from 'fs'
+import os from 'os'
+import path from 'path'
+import { deflateSync } from 'zlib'
+import makeWASocket, {
+  useSecureAuthState,
+  BinaryProtocol,
+  HistorySyncType,
+  MediaCrypto,
+  ProtocolMessageType,
+  WAMessageStatus,
+  buildClientPayload,
+  encodeHistorySync,
+  encodeWAMessage,
+  padRandomMax16,
+  type Chat,
+  type Contact,
+  type GroupMetadata,
+  type GroupParticipantsUpdateEvent,
+  type GroupUpdate,
+  type LIDPNPair,
+  type MessageDeleteEvent,
+  type MessageUpdateEvent,
+  type MessagingHistorySetEvent,
+  type PresenceUpdateEvent,
+} from '../src/index.js'
+
+const tempDirs: string[] = []
+
+async function createTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cdwa-sync-events-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('WhatsAppClient Synchronization Events', () => {
+  it('deve processar messaging-history.set (zlib inline e CDN md-msg-hist), respeitar syncFullHistory/shouldSyncHistoryMessage e registrar LIDs', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+
+    // Verifica que `syncFullHistory: true` é propagado no ClientPayload de pareamento
+    const payloadFull = buildClientPayload({ auth, syncFullHistory: true })
+    const payloadLight = buildClientPayload({ auth, syncFullHistory: false })
+    expect(Buffer.from(payloadFull).equals(Buffer.from(payloadLight))).toBe(false)
+
+    // 1. Testa filtro shouldSyncHistoryMessage bloqueando FULL e aceitando RECENT
+    const sock = makeWASocket({
+      auth,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: ({ syncType }) => syncType !== HistorySyncType.FULL,
+    })
+
+    // Verifica alias `sock.ev`
+    expect(sock.ev).toBe(sock)
+
+    const historyEvents: MessagingHistorySetEvent[] = []
+    const lidEvents: LIDPNPair[] = []
+    sock.ev.on('messaging-history.set', (ev: MessagingHistorySetEvent) => historyEvents.push(ev))
+    sock.ev.on('lid-mapping.update', (m: LIDPNPair) => lidEvents.push(m))
+
+    const rawHistory = encodeHistorySync({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      conversations: [
+        {
+          id: '5511999999999@s.whatsapp.net',
+          name: 'Cliente VIP',
+          unreadCount: 2,
+          conversationTimestamp: 1733005000,
+          lidJid: '123450001@lid',
+          messages: [
+            {
+              key: { remoteJid: '5511999999999@s.whatsapp.net', fromMe: false, id: 'HIST-1' },
+              message: { conversation: 'Mensagem histórica' },
+              messageTimestamp: 1733004999,
+              pushName: 'Maria',
+            },
+          ],
+        },
+      ],
+      pushnames: [{ id: '5511999999999@s.whatsapp.net', pushname: 'Maria' }],
+      phoneNumberToLidMappings: [
+        { lidJid: '123450001@lid', pnJid: '5511999999999@s.whatsapp.net' },
+      ],
+    })
+
+    const compressedHistory = new Uint8Array(deflateSync(rawHistory))
+
+    // Lote FULL deve ser ignorado pelo shouldSyncHistoryMessage
+    const skipped = await sock.processHistorySyncNotification({
+      syncType: HistorySyncType.FULL,
+      initialHistBootstrapInlinePayload: compressedHistory,
+    })
+    expect(skipped).toBeNull()
+    expect(historyEvents).toHaveLength(0)
+
+    // Lote RECENT via ProtocolMessage HISTORY_SYNC_NOTIFICATION recebido no socket
+    const histPromise = new Promise<MessagingHistorySetEvent>((r) =>
+      sock.once('messaging-history.set', r)
+    )
+    const protoNotif = encodeWAMessage({
+      protocolMessage: {
+        type: ProtocolMessageType.HISTORY_SYNC_NOTIFICATION,
+        historySyncNotification: {
+          syncType: HistorySyncType.RECENT,
+          progress: 100,
+          peerDataOperationRequestId: 'REQ-ON-DEMAND-1',
+          initialHistBootstrapInlinePayload: compressedHistory,
+        },
+      },
+    })
+
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('message', { id: 'HS-1', from: '5511888888888@s.whatsapp.net' }, [
+        BinaryProtocol.createNode('plaintext', {}, protoNotif),
+      ])
+    )
+
+    const histEvent = await histPromise
+    expect(histEvent.syncType).toBe(HistorySyncType.RECENT)
+    expect(histEvent.progress).toBe(100)
+    expect(histEvent.isLatest).toBe(true)
+    expect(histEvent.peerDataRequestSessionId).toBe('REQ-ON-DEMAND-1')
+    expect(histEvent.chats).toHaveLength(1)
+    expect(histEvent.chats[0]!.name).toBe('Cliente VIP')
+    expect(histEvent.contacts).toHaveLength(1)
+    expect(histEvent.contacts[0]!.notify).toBe('Maria')
+    expect(histEvent.messages).toHaveLength(1)
+    expect(histEvent.messages[0]!.message?.conversation).toBe('Mensagem histórica')
+
+    expect(lidEvents).toContainEqual({
+      lid: '123450001@lid',
+      pn: '5511999999999@s.whatsapp.net',
+    })
+
+    // 2. Testa download + decriptação HMAC/AES-CBC + descompressão zlib de blob `md-msg-hist` na CDN
+    const encryptedHist = MediaCrypto.encryptMedia(compressedHistory, 'md-msg-hist')
+    const mockFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () =>
+        encryptedHist.ciphertext.buffer.slice(
+          encryptedHist.ciphertext.byteOffset,
+          encryptedHist.ciphertext.byteOffset + encryptedHist.ciphertext.byteLength
+        ),
+    })) as unknown as typeof fetch
+
+    const downloadedEvent = await sock.processHistorySyncNotification(
+      {
+        syncType: HistorySyncType.ON_DEMAND,
+        mediaKey: encryptedHist.mediaKey,
+        directPath: '/v/t62.7118-24/history-chunk.enc',
+        fileSha256: encryptedHist.fileSha256,
+        fileEncSha256: encryptedHist.fileEncSha256,
+        progress: 50,
+      },
+      { fetchImpl: mockFetch }
+    )
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(downloadedEvent?.chats).toHaveLength(1)
+    expect(downloadedEvent?.messages[0]!.key.id).toBe('HIST-1')
+    expect(historyEvents).toHaveLength(2)
+  })
+
+  it('deve emitir messages.update (edições e recibos de entrega/leitura) e messages.delete (revogação e clear chat)', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const aliceJid = '5511999999999@s.whatsapp.net'
+    const bobJid = '5511888888888@s.whatsapp.net'
+
+    const aliceSock = makeWASocket({ auth: aliceAuth })
+    const bobSock = makeWASocket({ auth: bobAuth })
+    await bobSock.updateCreds({ registered: true, me: { id: bobJid } })
+
+    const bobBundle = {
+      registrationId: bobAuth.creds.registrationId,
+      identityKey: bobAuth.creds.signedIdentityKey.public,
+      signedPreKey: {
+        keyId: bobAuth.creds.signedPreKey.keyId,
+        public: bobAuth.creds.signedPreKey.public,
+      },
+    }
+
+    const msgUpdates: MessageUpdateEvent[] = []
+    const msgDeletes: MessageDeleteEvent[] = []
+    bobSock.on('messages.update', (u: MessageUpdateEvent) => msgUpdates.push(u))
+    bobSock.on('messages.delete', (d: MessageDeleteEvent) => msgDeletes.push(d))
+
+    // 1. Recibo de leitura (com lista em lote) -> messages.update status=READ
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('receipt', { from: aliceJid, id: 'M-1', type: 'read' }, [
+        BinaryProtocol.createNode('list', {}, [BinaryProtocol.createNode('item', { id: 'M-2' })]),
+      ])
+    )
+    // Recibo de entrega (sem type) -> status=DELIVERY_ACK
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('receipt', { from: aliceJid, id: 'M-3' })
+    )
+
+    expect(msgUpdates[0]).toEqual([
+      { key: { remoteJid: aliceJid, id: 'M-1', fromMe: true }, update: { status: WAMessageStatus.READ } },
+      { key: { remoteJid: aliceJid, id: 'M-2', fromMe: true }, update: { status: WAMessageStatus.READ } },
+    ])
+    expect(msgUpdates[1]).toEqual([
+      {
+        key: { remoteJid: aliceJid, id: 'M-3', fromMe: true },
+        update: { status: WAMessageStatus.DELIVERY_ACK },
+      },
+    ])
+
+    // 2. Edição de mensagem (ProtocolMessage MESSAGE_EDIT cifrada via Signal E2EE)
+    const editProto = padRandomMax16(
+      encodeWAMessage({
+        protocolMessage: {
+          type: ProtocolMessageType.MESSAGE_EDIT,
+          key: { remoteJid: aliceJid, id: 'M-10', fromMe: false },
+          editedMessage: { conversation: 'Texto corrigido!' },
+          timestampMs: 1733006000000,
+        },
+      })
+    )
+    const editEnc = await aliceSock.signal!.encryptMessage(bobJid, editProto, bobBundle)
+
+    const editPromise = new Promise<MessageUpdateEvent>((r) => bobSock.once('messages.update', r))
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('message', { id: 'EDIT-WRAP-1', from: aliceJid, t: 1733006000 }, [
+        BinaryProtocol.createNode('enc', { type: 'pkmsg', v: '2' }, editEnc.ciphertext),
+      ])
+    )
+    const editEvent = await editPromise
+    expect(editEvent[0]!.key.id).toBe('M-10')
+    expect(editEvent[0]!.update.message?.conversation).toBe('Texto corrigido!')
+
+    // 3. Revogação "Apagar para todos" (ProtocolMessage REVOKE)
+    const revokeProto = padRandomMax16(
+      encodeWAMessage({
+        protocolMessage: {
+          type: ProtocolMessageType.REVOKE,
+          key: { remoteJid: aliceJid, id: 'M-10', fromMe: false },
+        },
+      })
+    )
+    const revokeEnc = await aliceSock.signal!.encryptMessage(bobJid, revokeProto)
+
+    const deletePromise = new Promise<MessageDeleteEvent>((r) => bobSock.once('messages.delete', r))
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('message', { id: 'REV-1', from: aliceJid, t: 1733006010 }, [
+        BinaryProtocol.createNode('enc', { type: 'msg', v: '2' }, revokeEnc.ciphertext),
+      ])
+    )
+    const delEvent = await deletePromise
+    expect(delEvent).toEqual({
+      keys: [{ remoteJid: aliceJid, id: 'M-10', fromMe: false }],
+    })
+
+    // 4. Limpeza completa de conversa (`<notification type="chat"><clear jid="..."/>`)
+    const clearPromise = new Promise<MessageDeleteEvent>((r) => bobSock.once('messages.delete', r))
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', { type: 'chat' }, [
+        BinaryProtocol.createNode('clear', { jid: aliceJid }),
+      ])
+    )
+    expect(await clearPromise).toEqual({ jid: aliceJid, all: true })
+  })
+
+  it('deve emitir presence.update para online/offline, digitando (composing), gravando áudio (recording) e pausado', () => {
+    const sock = makeWASocket()
+    const events: PresenceUpdateEvent[] = []
+    sock.on('presence.update', (e: PresenceUpdateEvent) => events.push(e))
+
+    const jid = '5511999999999@s.whatsapp.net'
+
+    sock.socket.emit('node', BinaryProtocol.createNode('presence', { from: jid, type: 'available' }))
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('chatstate', { from: jid }, [BinaryProtocol.createNode('composing')])
+    )
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('chatstate', { from: jid }, [
+        BinaryProtocol.createNode('composing', { media: 'audio' }),
+      ])
+    )
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('chatstate', { from: jid }, [BinaryProtocol.createNode('paused')])
+    )
+
+    expect(events).toEqual([
+      { id: jid, presences: { [jid]: { lastKnownPresence: 'available' } } },
+      { id: jid, presences: { [jid]: { lastKnownPresence: 'composing' } } },
+      { id: jid, presences: { [jid]: { lastKnownPresence: 'recording' } } },
+      { id: jid, presences: { [jid]: { lastKnownPresence: 'paused' } } },
+    ])
+  })
+
+  it('deve emitir groups.upsert, groups.update, group-participants.update, contacts.upsert/update e chats.upsert/update/delete', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    const groupsUpserts: GroupMetadata[][] = []
+    const groupsUpdates: GroupUpdate[][] = []
+    const participantEvents: GroupParticipantsUpdateEvent[] = []
+    const contactsUpserts: Contact[][] = []
+    const contactsUpdates: Array<Array<Partial<Contact> & { id: string }>> = []
+    const chatsUpserts: Chat[][] = []
+    const chatsUpdates: Array<Array<Partial<Chat> & { id: string }>> = []
+    const chatsDeletes: string[][] = []
+
+    sock.on('groups.upsert', (g: GroupMetadata[]) => groupsUpserts.push(g))
+    sock.on('groups.update', (g: GroupUpdate[]) => groupsUpdates.push(g))
+    sock.on('group-participants.update', (e: GroupParticipantsUpdateEvent) =>
+      participantEvents.push(e)
+    )
+    sock.on('contacts.upsert', (c: Contact[]) => contactsUpserts.push(c))
+    sock.on('contacts.update', (c: Array<Partial<Contact> & { id: string }>) =>
+      contactsUpdates.push(c)
+    )
+    sock.on('chats.upsert', (c: Chat[]) => chatsUpserts.push(c))
+    sock.on('chats.update', (c: Array<Partial<Chat> & { id: string }>) => chatsUpdates.push(c))
+    sock.on('chats.delete', (ids: string[]) => chatsDeletes.push(ids))
+
+    const groupJid = '120363042000000000@g.us'
+    const userJid = '5511999999999@s.whatsapp.net'
+
+    const waitEvents = Promise.all([
+      new Promise<void>((r) => sock.once('groups.upsert', () => r())),
+      new Promise<void>((r) => sock.once('groups.update', () => r())),
+      new Promise<void>((r) => sock.once('group-participants.update', () => r())),
+      new Promise<void>((r) => sock.once('contacts.upsert', () => r())),
+      new Promise<void>((r) => sock.once('contacts.update', () => r())),
+      new Promise<void>((r) => sock.once('chats.delete', () => r())),
+    ])
+
+    // 1. Novo grupo (`w:gp2` `<create>`) -> groups.upsert + chats.upsert
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', { type: 'w:gp2', from: groupJid, t: 1733007000 }, [
+        BinaryProtocol.createNode('create', {}, [
+          BinaryProtocol.createNode('group', { id: groupJid, subject: 'Suporte VIP' }, [
+            BinaryProtocol.createNode('participant', { jid: userJid, type: 'superadmin' }),
+          ]),
+        ]),
+      ])
+    )
+
+    // 2. Alteração de assunto e participantes (`w:gp2` `<subject>` e `<remove>`)
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'notification',
+        { type: 'w:gp2', from: groupJid, participant: userJid, t: 1733007010 },
+        [
+          BinaryProtocol.createNode('subject', { subject: 'Suporte VIP 24h' }),
+          BinaryProtocol.createNode('remove', {}, [
+            BinaryProtocol.createNode('participant', {
+              jid: '5511777777777@s.whatsapp.net',
+              lid: '44556677@lid',
+            }),
+          ]),
+        ]
+      )
+    )
+
+    // 3. Contatos (`contacts` add/update + `picture` set)
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', { type: 'contacts' }, [
+        BinaryProtocol.createNode('add', {}, [
+          BinaryProtocol.createNode('contact', {
+            jid: userJid,
+            name: 'João da Agenda',
+            notify: 'João',
+          }),
+        ]),
+      ])
+    )
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', { type: 'picture', from: userJid }, [
+        BinaryProtocol.createNode('set', { id: 'pic-2' }),
+      ])
+    )
+
+    // 4. Conversas (`chat` archive + delete)
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', { type: 'chat' }, [
+        BinaryProtocol.createNode('archive', { jid: userJid, archived: 'true' }),
+        BinaryProtocol.createNode('delete', { jid: '5511666666666@s.whatsapp.net' }),
+      ])
+    )
+
+    await waitEvents
+
+    expect(groupsUpserts).toHaveLength(1)
+    expect(groupsUpserts[0]![0]!.subject).toBe('Suporte VIP')
+    expect(groupsUpdates).toHaveLength(1)
+    expect(groupsUpdates[0]![0]!.subject).toBe('Suporte VIP 24h')
+    expect(participantEvents).toEqual([
+      {
+        id: groupJid,
+        author: userJid,
+        participants: ['5511777777777@s.whatsapp.net'],
+        action: 'remove',
+      },
+    ])
+    expect(await sock.signalRepository!.lidMapping.getPNForLID('44556677@lid')).toBe(
+      '5511777777777@s.whatsapp.net'
+    )
+
+    expect(contactsUpserts[0]).toEqual([
+      { id: userJid, name: 'João da Agenda', notify: 'João' },
+    ])
+    expect(contactsUpdates).toContainEqual([{ id: userJid, imgUrl: 'changed' }])
+
+    expect(chatsUpserts[0]![0]!.id).toBe(groupJid)
+    expect(chatsUpdates).toContainEqual([{ id: userJid, archived: true }])
+    expect(chatsDeletes).toEqual([['5511666666666@s.whatsapp.net']])
+  })
+})

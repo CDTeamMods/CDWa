@@ -2,8 +2,46 @@ import { x25519 } from '@noble/curves/ed25519'
 import { hkdf } from '@noble/hashes/hkdf'
 import { sha256 } from '@noble/hashes/sha256'
 import { gcm } from '@noble/ciphers/aes'
-import { randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, pbkdf2, randomBytes } from 'crypto'
 import type { KeyPair } from '../types/index.js'
+
+/**
+ * Alfabeto Base32 Crockford utilizado pelo WhatsApp Web para códigos de pareamento de 8 caracteres.
+ */
+const CROCKFORD_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTVWXYZ'
+
+/**
+ * Número oficial de iterações PBKDF2-HMAC-SHA256 usado no pareamento por código de telefone (2 << 16 = 131.072).
+ */
+const PAIRING_CODE_PBKDF2_ITERATIONS = 2 << 16
+
+/**
+ * Converte bytes aleatórios em código Base32 Crockford (5 bytes = 8 caracteres).
+ *
+ * @param bytes - Sequência de bytes a converter.
+ * @returns String em alfabeto Crockford sem caracteres ambíguos (`0`, `I`, `O`, `U`).
+ */
+export function bytesToCrockford(bytes: Uint8Array): string {
+  let value = 0
+  let bitCount = 0
+  const result: string[] = []
+
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | (bytes[i]! & 0xff)
+    bitCount += 8
+
+    while (bitCount >= 5) {
+      result.push(CROCKFORD_ALPHABET.charAt((value >>> (bitCount - 5)) & 31))
+      bitCount -= 5
+    }
+  }
+
+  if (bitCount > 0) {
+    result.push(CROCKFORD_ALPHABET.charAt((value << (5 - bitCount)) & 31))
+  }
+
+  return result.join('')
+}
 
 /**
  * Utilitários criptográficos de alta performance e segurança para o protocolo WhatsApp.
@@ -161,6 +199,83 @@ export class CryptoEngine {
     const key = hkdf(sha256, new TextEncoder().encode(masterPassphrase), salt, new TextEncoder().encode('cdwa-at-rest'), 32)
 
     return this.aesGcmDecrypt(key, data, iv)
+  }
+
+  /**
+   * Deriva a chave simétrica AES-256 de 32 bytes a partir do código de pareamento de 8 dígitos
+   * usando PBKDF2-HMAC-SHA256 com 131.072 iterações (`2 << 16`), conforme protocolo Multi-Device do WhatsApp.
+   *
+   * @param pairingCode - Código de pareamento de 8 caracteres.
+   * @param salt - Salt aleatório de 32 bytes.
+   * @returns Chave derivada de 32 bytes.
+   */
+  static derivePairingCodeKey(pairingCode: string, salt: Uint8Array): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      pbkdf2(
+        pairingCode,
+        salt,
+        PAIRING_CODE_PBKDF2_ITERATIONS,
+        32,
+        'sha256',
+        (err, derivedKey) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          resolve(new Uint8Array(derivedKey))
+        }
+      )
+    })
+  }
+
+  /**
+   * Criptografa dados utilizando AES-256-CTR (usado para encapsular a chave efêmera no pareamento por telefone).
+   *
+   * @param key - Chave simétrica de 32 bytes.
+   * @param plaintext - Bytes a criptografar.
+   * @param iv - Vetor de inicialização de 16 bytes.
+   * @returns Bytes cifrados.
+   */
+  static aesCtrEncrypt(key: Uint8Array, plaintext: Uint8Array, iv: Uint8Array): Uint8Array {
+    const cipher = createCipheriv('aes-256-ctr', key, iv)
+    return new Uint8Array(Buffer.concat([cipher.update(plaintext), cipher.final()]))
+  }
+
+  /**
+   * Descriptografa dados cifrados utilizando AES-256-CTR.
+   *
+   * @param key - Chave simétrica de 32 bytes.
+   * @param ciphertext - Bytes cifrados.
+   * @param iv - Vetor de inicialização de 16 bytes.
+   * @returns Bytes decifrados.
+   */
+  static aesCtrDecrypt(key: Uint8Array, ciphertext: Uint8Array, iv: Uint8Array): Uint8Array {
+    const decipher = createDecipheriv('aes-256-ctr', key, iv)
+    return new Uint8Array(Buffer.concat([decipher.update(ciphertext), decipher.final()]))
+  }
+
+  /**
+   * Gera o payload `link_code_pairing_wrapped_companion_ephemeral_pub` (80 bytes: `salt[32] || iv[16] || ciphertext[32]`)
+   * encapsulando a chave pública efêmera de pareamento com a chave derivada do código de 8 caracteres.
+   *
+   * @param pairingCode - Código de pareamento de 8 caracteres.
+   * @param ephemeralPublicKey - Chave pública efêmera Curve25519 (32 bytes).
+   * @returns Buffer de 80 bytes pronto para envio na stanza `link_code_companion_reg`.
+   */
+  static async wrapPairingEphemeralKey(
+    pairingCode: string,
+    ephemeralPublicKey: Uint8Array
+  ): Promise<Uint8Array> {
+    const salt = new Uint8Array(randomBytes(32))
+    const iv = new Uint8Array(randomBytes(16))
+    const key = await this.derivePairingCodeKey(pairingCode, salt)
+    const ciphered = this.aesCtrEncrypt(key, ephemeralPublicKey, iv)
+
+    const result = new Uint8Array(salt.length + iv.length + ciphered.length)
+    result.set(salt, 0)
+    result.set(iv, salt.length)
+    result.set(ciphered, salt.length + iv.length)
+    return result
   }
 }
 

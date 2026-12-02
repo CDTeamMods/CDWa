@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -157,13 +157,140 @@ sock.on('connection.update', async ({ connection, lastDisconnect }) => {
       </table>
 
       <h2>2. messages.upsert</h2>
-      <pre><code>sock.on('messages.upsert', (data) => {
-  console.log('📩 Nova mensagem recebida:', data)
+      <p>
+        Disparado sempre que uma mensagem é recebida. O CDWA descriptografa automaticamente stanzas <code>&lt;message&gt;</code> cifradas com Signal Protocol (<code>pkmsg</code> X3DH, <code>msg</code> Double Ratchet e <code>skmsg</code> Sender Keys de grupos), decodifica o Protobuf <code>Message</code> e entrega um payload estruturado <code>{ messages, type: 'notify' | 'append' }</code>:
+      </p>
+      <pre><code>import makeWASocket, { MessageStubType, normalizeMessageContent } from '@cdteam/cdwa'
+
+sock.on('messages.upsert', ({ messages, type }) => {
+  for (const msg of messages) {
+    if (msg.messageStubType === MessageStubType.CIPHERTEXT) {
+      console.warn('⚠️ Falha ao descriptografar:', msg.messageStubParameters)
+      continue
+    }
+
+    const content = normalizeMessageContent(msg.message)
+    const text = content?.conversation || content?.extendedTextMessage?.text
+
+    console.log(`[${type}] 📩 ${msg.pushName || msg.key.remoteJid}:`, text)
+  }
 })</code></pre>
 
+      <h3>Download e Decriptação de Mídias Recebidas 📥</h3>
+      <p>
+        Para baixar e descriptografar imagens, vídeos, áudios, documentos ou figurinhas recebidas (com verificação automática de HMAC-SHA256, SHA-256 e AES-256-CBC), utilize <code>downloadMediaMessage</code> ou <code>downloadContentFromMessage</code>:
+      </p>
+      <pre><code>import { downloadMediaMessage, downloadContentFromMessage } from '@cdteam/cdwa'
+
+// Opção A: direto como Buffer a partir do WAMessage (desembrulha viewOnce/ephemeral automaticamente)
+const buffer = await downloadMediaMessage(msg, 'buffer')
+
+// Opção B: como Stream a partir de uma mídia específica
+const stream = await downloadContentFromMessage(msg.message.imageMessage, 'image')
+const chunks = []
+for await (const chunk of stream) chunks.push(chunk)</code></pre>
+
       <h2>3. creds.update</h2>
-      <pre><code>sock.on('creds.update', () => {
-  console.log('🔑 Credenciais salvas no armazenamento!')
+      <p>
+        Disparado sempre que as credenciais da sessão são atualizadas — por exemplo, quando o servidor confirma o pareamento (<code>pair-success</code>, atualizando <code>creds.me</code> e <code>creds.registered = true</code>), quando um código de 8 dígitos é gerado em <code>sock.requestPairingCode()</code> ou quando <code>sock.updateCreds()</code> é invocado.
+      </p>
+      <p>
+        Se você utiliza <code>useSecureAuthState()</code>, as credenciais já são persistidas em disco automaticamente antes da emissão do evento; para armazenamentos customizados (ex: banco de dados), use o listener abaixo:
+      </p>
+      <pre><code>sock.on('creds.update', async (update) => {
+  console.log('🔑 Credenciais atualizadas:', update)
+  // Exemplo caso utilize um adaptador de banco de dados próprio:
+  // await meuBanco.salvarCredenciais(auth.creds)
+})</code></pre>
+
+      <h2>4. Gestão de PreKeys, Repositório Signal e Mapeamento LID 🔄</h2>
+      <p>
+        O cliente expõe <code>sock.uploadPreKeys(count)</code>, <code>sock.uploadPreKeysToServerIfRequired()</code>, <code>sock.signalRepository</code> (com <code>jidToSignalProtocolAddress</code>, <code>deleteSession</code> e <code>lidMapping</code>) e o evento <code>'lid-mapping.update'</code> para recuperação de sessões Signal corrompidas e resolução <code>LID ↔ PN</code>:
+      </p>
+      <pre><code>// Repor 30 novas PreKeys no servidor WhatsApp (ex.: após erro Invalid PreKey ID)
+await sock.uploadPreKeys(30)
+
+// Resolver PN <-> LID e purgar sessões corrompidas (Bad MAC)
+const pn = await sock.signalRepository?.lidMapping.getPNForLID('1234567890@lid')
+await sock.signalRepository?.deleteSession(['1234567890@lid', pn!])
+
+// Ouvir novos mapeamentos LID <-> PN descobertos automaticamente
+sock.on('lid-mapping.update', ({ lid, pn }) => {
+  console.log(`🔗 Novo mapeamento LID: ${lid} <-> ${pn}`)
+})</code></pre>
+
+      <h2>5. Consultas de Conta, Grupos e Histórico Sob Demanda 🔍</h2>
+      <p>
+        O cliente fornece métodos assíncronos de consulta direta ao protocolo WhatsApp Web Multi-Device (<code>usync</code>, <code>w:profile:picture</code>, <code>w:g2</code> e <code>HISTORY_SYNC_ON_DEMAND</code>):
+      </p>
+      <pre><code>// 1. Verificar se um número existe no WhatsApp e obter o JID oficial
+const [check] = await sock.onWhatsApp('5511999999999')
+if (check?.exists) console.log('JID oficial:', check.jid)
+
+// 2. Buscar foto de perfil de contato ou grupo ('preview' | 'image')
+const avatarUrl = await sock.profilePictureUrl('5511999999999@s.whatsapp.net', 'image')
+
+// 3. Consultar metadados e participantes de um grupo
+const meta = await sock.groupMetadata('120363042000000000@g.us')
+console.log(meta.subject, meta.participants.length)
+
+// 4. Listar todos os grupos em que a conta participa
+const allGroups = await sock.groupFetchAllParticipating()
+
+// 5. Sair de um grupo
+await sock.groupLeave('120363042000000000@g.us')
+
+// 6. Solicitar histórico adicional sob demanda ao aparelho principal (até 50 msgs)
+const reqId = await sock.fetchMessageHistory(
+  50,
+  { remoteJid: '5511999999999@s.whatsapp.net', id: 'MSG_MAIS_ANTIGA', fromMe: false },
+  1733000000
+)</code></pre>
+
+      <h2>6. Eventos Completos de Sincronização (Histórico, Presença, Contatos, Chats e Grupos) 🔄</h2>
+      <p>
+        Todos os eventos abaixo podem ser assinados tanto por <code>sock.on(...)</code> quanto por <code>sock.ev.on(...)</code> (alias de compatibilidade):
+      </p>
+      <pre><code>import makeWASocket, { HistorySyncType } from '@cdteam/cdwa'
+
+const sock = makeWASocket({
+  auth,
+  syncFullHistory: true,
+  shouldSyncHistoryMessage: ({ syncType }) => syncType !== HistorySyncType.FULL,
+})
+
+// Histórico inicial, recente ou sob demanda (chats, contatos e mensagens)
+sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progress }) => {
+  console.log(`📚 Histórico [${syncType}] (${progress}%): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
+})
+
+// Edições de mensagem e recibos de entrega/leitura/reprodução
+sock.on('messages.update', (updates) => {
+  for (const { key, update } of updates) {
+    console.log('✏️/✓✓ Atualização:', key.id, update.status, update.message)
+  }
+})
+
+// Mensagens apagadas para todos ou limpeza de chat
+sock.on('messages.delete', (event) => {
+  console.log('🗑️ Mensagem(ns) excluída(s):', event)
+})
+
+// Digitando, gravando áudio, online/offline
+sock.on('presence.update', ({ id, presences }) => {
+  console.log('👀 Presença:', id, presences)
+})
+
+// Contatos, conversas e grupos em tempo real
+sock.on('contacts.upsert', (contacts) => console.log('👤 Novos contatos:', contacts.length))
+sock.on('contacts.update', (updates) => console.log('👤 Contatos atualizados:', updates.length))
+sock.on('chats.upsert', (chats) => console.log('💬 Novos chats:', chats.length))
+sock.on('chats.update', (updates) => console.log('💬 Chats atualizados:', updates.length))
+sock.on('chats.delete', (chatIds) => console.log('🗑️ Chats removidos:', chatIds))
+sock.on('groups.upsert', (groups) => console.log('👥 Novos grupos:', groups.length))
+sock.on('groups.update', (updates) => console.log('👥 Grupos atualizados:', updates))
+sock.on('group-participants.update', ({ id, action, participants }) => {
+  console.log(`👥 Grupo ${id}: ${action}`, participants)
 })</code></pre>
     </main>
 

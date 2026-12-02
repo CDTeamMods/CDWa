@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -47,7 +47,7 @@
     <main class="content">
       <h1>Autenticação & Conexão no WhatsApp 🔑</h1>
       <p>
-        Aprenda como iniciar a sessão, emitir o <strong>QR Code visual no terminal</strong>, conectar seu dispositivo ao WhatsApp Web Multi-Device e proteger as chaves criptográficas com segurança at-rest.
+        Aprenda como iniciar a sessão via <strong>QR Code</strong> ou <strong>código de pareamento de 8 dígitos por telefone</strong>, manter a versão do WhatsApp Web atualizada, persistir <code>creds.me</code> / <code>creds.registered</code> automaticamente e proteger as chaves criptográficas com segurança at-rest.
       </p>
 
       <div class="callout success">
@@ -171,9 +171,62 @@ sock.on('connection.update', ({ qr }) => {
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>3. Armazenamento Seguro de Sessão (useSecureAuthState)</h2>
+      <h2 id="pairing-code">3. Pareamento por Número de Telefone (Código de 8 Dígitos) 📱</h2>
       <p>
-        Diferente de bibliotecas legadas que salvam tokens em texto plano desprotegido, o CDWA permite encriptar todo o armazenamento local at-rest com <strong>AES-256-GCM</strong> e derivação de chave <strong>HKDF (RFC 5869)</strong>:
+        Se você estiver rodando em servidores sem terminal interativo ou preferir conectar sem câmera, o CDWA suporta o pareamento oficial por número de telefone usando <code>sock.requestPairingCode(phoneNumber)</code>:
+      </p>
+
+      <pre><code>import makeWASocket, {
+  useSecureAuthState,
+  fetchLatestWaWebVersion
+} from '@cdteam/cdwa'
+
+async function connectWithPairingCode() {
+  const auth = await useSecureAuthState('./auth_info', 'minha-chave-mestra')
+  const { version } = await fetchLatestWaWebVersion()
+
+  const sock = makeWASocket({ auth, version })
+
+  sock.on('creds.update', (update) => {
+    console.log('🔑 Credenciais atualizadas e salvas:', update)
+  })
+
+  sock.on('connection.update', ({ connection }) => {
+    if (connection === 'open') {
+      console.log('✅ Dispositivo vinculado com sucesso!')
+    }
+  })
+
+  await sock.connect()
+
+  // Só solicita código de pareamento se a sessão ainda não estiver registrada
+  if (!auth.creds.registered) {
+    // Informe o número em formato internacional E.164 (com DDI + DDD)
+    const code = await sock.requestPairingCode('5511999999999')
+    console.log('🔢 Digite este código no WhatsApp do celular:', code)
+  }
+}
+
+connectWithPairingCode()</code></pre>
+
+      <p>
+        Você também pode informar um código customizado de exatamente 8 caracteres como segundo parâmetro (<code>await sock.requestPairingCode('5511999999999', 'CDWA2026')</code>). Internamente, a chave efêmera é encapsulada com <strong>PBKDF2-HMAC-SHA256 (131.072 iterações)</strong> e <strong>AES-256-CTR</strong> antes do envio da stanza <code>link_code_companion_reg</code>.
+      </p>
+
+      <div class="callout warning">
+        <div class="callout-title">Como digitar o código no smartphone</div>
+        <ol style="margin-left: 20px; margin-top: 8px;">
+          <li>Abra o WhatsApp no celular e acesse <strong>Aparelhos Conectados → Conectar um Aparelho</strong>.</li>
+          <li>Toque em <strong>Conectar com número de telefone</strong> na parte inferior da tela.</li>
+          <li>Digite o código de 8 caracteres exibido pelo CDWA.</li>
+        </ol>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
+
+      <h2>4. Armazenamento Seguro e Persistência Automática (useSecureAuthState)</h2>
+      <p>
+        Diferente de bibliotecas legadas que salvam tokens em texto plano desprotegido, o CDWA encripta o armazenamento local at-rest com <strong>AES-256-GCM</strong> e derivação de chave <strong>HKDF (RFC 5869)</strong>. Além disso, <code>useSecureAuthState()</code> retorna o callback <code>saveCreds</code>, utilizado automaticamente pelo cliente para persistir <code>creds.me</code> e <code>creds.registered</code> assim que o <code>pair-success</code> é recebido, emitindo também o evento <code>'creds.update'</code>:
       </p>
 
       <pre><code>import { useSecureAuthState } from '@cdteam/cdwa'
@@ -183,16 +236,16 @@ const authSimples = await useSecureAuthState('./pasta_sessao')
 
 // 2. Armazenamento reforçado com senha mestra
 const senhaMestra = process.env.WA_SECRET || 'chave-secreta-forte-e-longa-32-chars'
-const authSeguro = await useSecureAuthState('./pasta_sessao', senhaMestra)</code></pre>
+const { creds, keys, saveCreds } = await useSecureAuthState('./pasta_sessao', senhaMestra)</code></pre>
 
       <div class="callout success">
-        <div class="callout-title">Reaproveitamento de Conexão</div>
-        Após escanear o QR Code uma vez, as chaves ficam salvas na pasta informada. Ao reiniciar sua aplicação, o CDWA se reconectará automaticamente <strong>sem precisar escanear o QR Code novamente</strong>!
+        <div class="callout-title">Reaproveitamento Automático de Sessão</div>
+        Ao concluir o pareamento (<code>pair-success</code>), o CDWA persiste <code>creds.me</code> e <code>creds.registered = true</code> no disco e emite <code>'creds.update'</code>. Ao reiniciar sua aplicação, a sessão reconecta diretamente <strong>sem precisar escanear o QR Code ou gerar um novo código</strong>!
       </div>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>4. Cache em Memória com makeCacheableSignalKeyStore ⚡</h2>
+      <h2>5. Cache em Memória com makeCacheableSignalKeyStore ⚡</h2>
       <p>
         No protocolo do WhatsApp, cada mensagem enviada ou recebida (especialmente em grupos grandes com centenas de participantes) necessita consultar e atualizar chaves do Signal (<code>session</code>, <code>sender-key</code>, <code>pre-key</code>).
       </p>
@@ -211,7 +264,9 @@ const sock = makeWASocket({
   auth: {
     creds: auth.creds,
     // Reduz drasticamente E/S em disco/banco armazenando chaves quentes na RAM:
-    keys: makeCacheableSignalKeyStore(auth.keys)
+    keys: makeCacheableSignalKeyStore(auth.keys),
+    // Preserva a persistência automática de creds.me / creds.registered:
+    saveCreds: auth.saveCreds
   }
 })</code></pre>
 
@@ -228,7 +283,37 @@ const cachedKeys = makeCacheableSignalKeyStore(auth.keys, {
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>5. Exemplo em JavaScript Puro (CommonJS)</h2>
+      <h2>6. Serialização para Stores Externos (<code>BufferJSON</code>) 🗄️</h2>
+      <p>
+        Ao persistir <code>AuthenticationCreds</code> ou chaves do <code>SignalKeyStore</code> em bancos externos (como <strong>MongoDB</strong>, PostgreSQL ou Redis), utilize o utilitário <code>BufferJSON</code> (compatível com o formato do Baileys) para serializar e restaurar <code>Buffer</code> e <code>Uint8Array</code> com fidelidade:
+      </p>
+      <pre><code>import { BufferJSON, initAuthCreds } from '@cdteam/cdwa'
+
+const creds = initAuthCreds()
+
+// Serializa Buffer e Uint8Array para { type: 'Buffer', data: '&lt;base64&gt;' }
+const serialized = JSON.stringify(creds, BufferJSON.replacer)
+
+// Restaura como Buffer (subclasse de Uint8Array) — aceita também formato legado do CDWA (__type) e arrays numéricos
+const restored = JSON.parse(serialized, BufferJSON.reviver)</code></pre>
+
+      <div class="callout success">
+        <div class="callout-title">Retrocompatibilidade Garantida</div>
+        O <code>BufferJSON.reviver</code> reconhece automaticamente o formato padrão (<code>{ type: 'Buffer', data: '&lt;base64&gt;' }</code>), arrays nativos do Node.js (<code>{ type: 'Buffer', data: number[] }</code>) e arquivos legados do CDWA (<code>{ __type: 'Buffer', data: '&lt;base64&gt;' }</code>).
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
+
+      <h2>7. Desvinculação no Servidor com <code>sock.logout()</code> 🚪</h2>
+      <p>
+        Diferente de <code>sock.disconnect()</code> (que apenas encerra o WebSocket mantendo a sessão ativa), o método assíncrono <code>await sock.logout()</code> envia a stanza oficial <code>remove-companion-device</code> aos servidores do WhatsApp para desvincular o dispositivo no celular, redefine o estado de registro das credenciais locais e fecha o socket emitindo <code>DisconnectReason.loggedOut</code> (<code>401</code>):
+      </p>
+      <pre><code>// Desvincula o aparelho no WhatsApp e encerra a sessão com código 401
+await sock.logout('Desconectado pelo painel')</code></pre>
+
+      <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
+
+      <h2>8. Exemplo em JavaScript Puro (CommonJS)</h2>
       <p>Caso esteja trabalhando em projetos legados ou scripts com <code>require()</code>:</p>
       <pre><code>const { default: makeWASocket, useSecureAuthState, shouldReconnect } = require('@cdteam/cdwa')
 const qrcode = require('qrcode-terminal')

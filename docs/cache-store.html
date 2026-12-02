@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -95,7 +95,8 @@ async function startBot() {
   const sock = makeWASocket({
     auth: {
       creds: auth.creds,
-      keys: makeCacheableSignalKeyStore(auth.keys) // ⚡ Cache ativo!
+      keys: makeCacheableSignalKeyStore(auth.keys), // ⚡ Cache ativo!
+      saveCreds: auth.saveCreds
     },
     printQRInTerminal: true
   })
@@ -183,7 +184,8 @@ async function run() {
   const sock = makeWASocket({
     auth: {
       creds: auth.creds,
-      keys: makeCacheableSignalKeyStore(auth.keys)
+      keys: makeCacheableSignalKeyStore(auth.keys),
+      saveCreds: auth.saveCreds
     }
   })
 

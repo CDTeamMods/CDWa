@@ -1,0 +1,298 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { promises as fs } from 'fs'
+import os from 'os'
+import path from 'path'
+import makeWASocket, {
+  useSecureAuthState,
+  BinaryProtocol,
+  decodeWAMessage,
+  type BinaryNode,
+  type LIDPNPair,
+} from '../src/index.js'
+
+const tempDirs: string[] = []
+
+async function createTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cdwa-queries-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('WhatsAppClient Query & Group Methods', () => {
+  it('deve verificar números via onWhatsApp(), resolver JID oficial e persistir mapeamento LID <-> PN', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+      queueMicrotask(() => {
+        sock.socket.emit(
+          'node',
+          BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+            BinaryProtocol.createNode('usync', {}, [
+              BinaryProtocol.createNode('list', {}, [
+                BinaryProtocol.createNode('user', { jid: '5511999999999@s.whatsapp.net' }, [
+                  BinaryProtocol.createNode('contact', { type: 'in' }),
+                  BinaryProtocol.createNode('lid', { val: '1010202030@lid' }),
+                ]),
+                BinaryProtocol.createNode('user', { jid: '5511000000000@s.whatsapp.net' }, [
+                  BinaryProtocol.createNode('contact', { type: 'out' }),
+                ]),
+              ]),
+            ]),
+          ])
+        )
+      })
+    })
+
+    const mappings: LIDPNPair[] = []
+    sock.on('lid-mapping.update', (m: LIDPNPair) => mappings.push(m))
+
+    const results = await sock.onWhatsApp('+55 (11) 99999-9999', '5511000000000')
+
+    expect(sentNodes).toHaveLength(1)
+    expect(sentNodes[0]!.attrs.xmlns).toBe('usync')
+    expect(results).toEqual([
+      { exists: true, jid: '5511999999999@s.whatsapp.net', lid: '1010202030@lid' },
+      { exists: false, jid: '5511000000000@s.whatsapp.net' },
+    ])
+
+    // Mapeamento LID descoberto deve estar salvo e emitido
+    expect(await sock.signalRepository!.lidMapping.getPNForLID('1010202030@lid')).toBe(
+      '5511999999999@s.whatsapp.net'
+    )
+    expect(mappings).toContainEqual({
+      lid: '1010202030@lid',
+      pn: '5511999999999@s.whatsapp.net',
+    })
+  })
+
+  it('deve obter URL da foto em profilePictureUrl() e retornar undefined quando privado/inexistente (404/401)', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    let mode: 'ok' | 'not-found' = 'ok'
+    const sentNodes: BinaryNode[] = []
+
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+      queueMicrotask(() => {
+        if (mode === 'ok') {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('picture', {
+                id: 'pic-1',
+                type: 'image',
+                url: 'https://pps.whatsapp.net/v/t61.24694-24/avatar.jpg',
+              }),
+            ])
+          )
+        } else {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'error' }, [
+              BinaryProtocol.createNode('error', { code: '404', text: 'item-not-found' }),
+            ])
+          )
+        }
+      })
+    })
+
+    const url = await sock.profilePictureUrl('5511999999999:12@s.whatsapp.net', 'image')
+    expect(url).toBe('https://pps.whatsapp.net/v/t61.24694-24/avatar.jpg')
+    expect(sentNodes[0]!.attrs.xmlns).toBe('w:profile:picture')
+    expect(sentNodes[0]!.attrs.target).toBe('5511999999999@s.whatsapp.net')
+
+    mode = 'not-found'
+    const missing = await sock.profilePictureUrl('5511888888888@s.whatsapp.net', 'image')
+    expect(missing).toBeUndefined()
+  })
+
+  it('deve consultar groupMetadata() com participantes, descrição, flags e mapeamentos LID', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    const groupJid = '120363042000000000@g.us'
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      expect(node.attrs.to).toBe(groupJid)
+      expect(node.attrs.xmlns).toBe('w:g2')
+      queueMicrotask(() => {
+        sock.socket.emit(
+          'node',
+          BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+            BinaryProtocol.createNode(
+              'group',
+              {
+                id: '120363042000000000',
+                subject: 'Equipe Comercial CRM',
+                s_o: '5511999999999@s.whatsapp.net',
+                s_t: '1733000100',
+                creation: '1730000000',
+                creator: '5511999999999@s.whatsapp.net',
+                size: '2',
+              },
+              [
+                BinaryProtocol.createNode('locked'),
+                BinaryProtocol.createNode('announcement'),
+                BinaryProtocol.createNode('ephemeral', { expiration: '86400' }),
+                BinaryProtocol.createNode(
+                  'description',
+                  { id: 'desc-1', participant: '5511999999999@s.whatsapp.net' },
+                  [BinaryProtocol.createNode('body', {}, 'Canal interno de atendimento')]
+                ),
+                BinaryProtocol.createNode('participant', {
+                  jid: '5511999999999@s.whatsapp.net',
+                  type: 'superadmin',
+                  lid: '777000111@lid',
+                }),
+                BinaryProtocol.createNode('participant', {
+                  jid: '888000222@lid',
+                  type: 'admin',
+                  phone_number: '5511888888888@s.whatsapp.net',
+                }),
+              ]
+            ),
+          ])
+        )
+      })
+    })
+
+    const meta = await sock.groupMetadata(groupJid)
+    expect(meta.id).toBe(groupJid)
+    expect(meta.subject).toBe('Equipe Comercial CRM')
+    expect(meta.desc).toBe('Canal interno de atendimento')
+    expect(meta.descId).toBe('desc-1')
+    expect(meta.restrict).toBe(true)
+    expect(meta.announce).toBe(true)
+    expect(meta.ephemeralDuration).toBe(86400)
+    expect(meta.size).toBe(2)
+    expect(meta.participants).toEqual([
+      {
+        id: '5511999999999@s.whatsapp.net',
+        admin: 'superadmin',
+        lid: '777000111@lid',
+      },
+      {
+        id: '888000222@lid',
+        admin: 'admin',
+        phoneNumber: '5511888888888@s.whatsapp.net',
+      },
+    ])
+
+    // Participantes com LID <-> PN devem ter sido registrados automaticamente
+    expect(await sock.signalRepository!.lidMapping.getPNForLID('888000222@lid')).toBe(
+      '5511888888888@s.whatsapp.net'
+    )
+    expect(await sock.signalRepository!.lidMapping.getLIDForPN('5511999999999@s.whatsapp.net')).toBe(
+      '777000111@lid'
+    )
+  })
+
+  it('deve listar todos os grupos via groupFetchAllParticipating() e permitir sair via groupLeave()', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+      queueMicrotask(() => {
+        if (BinaryProtocol.getChildNode(node, 'participating')) {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('groups', {}, [
+                BinaryProtocol.createNode('group', { id: '111111@g.us', subject: 'Grupo A' }, [
+                  BinaryProtocol.createNode('participant', { jid: '5511999999999@s.whatsapp.net' }),
+                ]),
+                BinaryProtocol.createNode('group', { id: '222222', subject: 'Grupo B' }, []),
+              ]),
+            ])
+          )
+        } else {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' })
+          )
+        }
+      })
+    })
+
+    const groups = await sock.groupFetchAllParticipating()
+    expect(Object.keys(groups)).toEqual(['111111@g.us', '222222@g.us'])
+    expect(groups['111111@g.us']!.subject).toBe('Grupo A')
+    expect(groups['222222@g.us']!.subject).toBe('Grupo B')
+
+    await sock.groupLeave('111111@g.us')
+    const leaveIq = sentNodes[1]!
+    expect(leaveIq.attrs.to).toBe('@g.us')
+    expect(leaveIq.attrs.type).toBe('set')
+    expect(leaveIq.attrs.xmlns).toBe('w:g2')
+    const leaveChild = BinaryProtocol.getChildNode(leaveIq, 'leave')
+    expect(BinaryProtocol.getChildNode(leaveChild!, 'group')?.attrs.id).toBe('111111@g.us')
+
+    await expect(sock.groupLeave('5511999999999@s.whatsapp.net')).rejects.toThrow('Invalid group JID')
+  })
+
+  it('deve enviar solicitação HISTORY_SYNC_ON_DEMAND válida em fetchMessageHistory()', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+    await sock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999:5@s.whatsapp.net' },
+    })
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+    })
+
+    const reqId = await sock.fetchMessageHistory(
+      80, // Deve limitar automaticamente a 50
+      {
+        remoteJid: '5511777777777@s.whatsapp.net',
+        id: 'OLD-MSG-99',
+        fromMe: false,
+      },
+      1733000000 // Em segundos -> deve converter para ms
+    )
+
+    expect(reqId).toMatch(/^3EB0/)
+    expect(sentNodes).toHaveLength(1)
+    const peerNode = sentNodes[0]!
+    expect(peerNode.tag).toBe('message')
+    expect(peerNode.attrs.to).toBe('5511999999999@s.whatsapp.net')
+    expect(peerNode.attrs.category).toBe('peer')
+
+    const plaintextNode = BinaryProtocol.getChildNode(peerNode, 'plaintext')
+    expect(plaintextNode?.content).toBeInstanceOf(Uint8Array)
+    const decoded = decodeWAMessage(plaintextNode!.content as Uint8Array)
+    expect(decoded.protocolMessage?.type).toBe(16)
+    expect(
+      decoded.protocolMessage?.peerDataOperationRequestMessage?.peerDataOperationRequestType
+    ).toBe(1)
+    expect(
+      decoded.protocolMessage?.peerDataOperationRequestMessage?.historySyncOnDemandRequest
+    ).toEqual({
+      chatJid: '5511777777777@s.whatsapp.net',
+      oldestMsgId: 'OLD-MSG-99',
+      oldestMsgFromMe: false,
+      onDemandMsgCount: 50,
+      oldestMsgTimestampMs: 1733000000000,
+    })
+  })
+})

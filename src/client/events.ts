@@ -1,0 +1,560 @@
+import { BinaryProtocol } from '../binary/index.js'
+import {
+  WAMessageStatus,
+  type HistorySyncTypeValue,
+  type WAHistorySync,
+  type WAHistorySyncNotification,
+  type WAMessage,
+  type WAMessageKey,
+  type WAMessageStatusValue,
+} from '../messages/index.js'
+import type { PresenceType } from '../safety/index.js'
+import type { LIDPNPair } from '../signal/index.js'
+import type { BinaryNode } from '../types/index.js'
+import { extractGroupMetadata, normalizeUserJid, type GroupMetadata } from './queries.js'
+
+/**
+ * Atualização individual de uma mensagem emitida em `'messages.update'`
+ * (edição de conteúdo, recibo de entrega/leitura/reprodução ou recuperação após erro).
+ */
+export interface MessageUpdateItem {
+  key: WAMessageKey
+  update: Partial<WAMessage> & {
+    status?: WAMessageStatusValue
+  }
+}
+
+export type MessageUpdateEvent = MessageUpdateItem[]
+
+/**
+ * Payload emitido em `'messages.delete'` quando mensagens individuais são revogadas
+ * ou quando uma conversa inteira é limpa.
+ */
+export type MessageDeleteEvent =
+  | { keys: WAMessageKey[] }
+  | { jid: string; all: true }
+
+/**
+ * Estado de presença de um contato (`available`, `unavailable`, `composing`, `recording`, `paused`).
+ */
+export interface PresenceData {
+  lastKnownPresence: PresenceType
+  lastSeen?: number
+}
+
+/**
+ * Payload emitido em `'presence.update'`.
+ */
+export interface PresenceUpdateEvent {
+  id: string
+  presences: Record<string, PresenceData>
+}
+
+/**
+ * Contato sincronizado emitido em `'contacts.upsert'`, `'contacts.update'` e `'messaging-history.set'`.
+ */
+export interface Contact {
+  id: string
+  lid?: string
+  phoneNumber?: string
+  name?: string
+  notify?: string
+  verifiedName?: string
+  imgUrl?: string | null
+  status?: string
+}
+
+/**
+ * Conversa sincronizada emitida em `'chats.upsert'`, `'chats.update'` e `'messaging-history.set'`.
+ */
+export interface Chat {
+  id: string
+  name?: string
+  conversationTimestamp?: number
+  unreadCount?: number
+  archived?: boolean
+  pinned?: number
+  muteEndTime?: number
+  messages?: WAMessage[]
+}
+
+export type GroupParticipantsAction = 'add' | 'remove' | 'promote' | 'demote'
+
+/**
+ * Payload emitido em `'group-participants.update'`.
+ */
+export interface GroupParticipantsUpdateEvent {
+  id: string
+  author?: string
+  participants: string[]
+  action: GroupParticipantsAction
+}
+
+/**
+ * Payload parcial emitido em `'groups.update'`.
+ */
+export type GroupUpdate = Partial<GroupMetadata> & { id: string }
+
+/**
+ * Payload emitido em `'messaging-history.set'` durante sincronização inicial, recente ou sob demanda.
+ */
+export interface MessagingHistorySetEvent {
+  chats: Chat[]
+  contacts: Contact[]
+  messages: WAMessage[]
+  isLatest?: boolean
+  progress?: number
+  syncType?: HistorySyncTypeValue | number
+  peerDataRequestSessionId?: string
+}
+
+function asNonEmptyString(val: unknown): string | undefined {
+  return typeof val === 'string' && val.length > 0 ? val : undefined
+}
+
+function readText(node: BinaryNode | undefined): string | undefined {
+  if (!node || node.content === undefined) return undefined
+  if (typeof node.content === 'string') return node.content
+  if (node.content instanceof Uint8Array) return new TextDecoder().decode(node.content)
+  return undefined
+}
+
+/**
+ * Converte stanzas `<presence>` e `<chatstate>` recebidas em `PresenceUpdateEvent`.
+ */
+export function parsePresenceNode(node: BinaryNode): PresenceUpdateEvent | null {
+  const from = asNonEmptyString(node.attrs.from)
+  if (!from) return null
+
+  if (node.tag === 'presence') {
+    const rawType = asNonEmptyString(node.attrs.type)
+    const lastKnownPresence: PresenceType =
+      rawType === 'unavailable' ? 'unavailable' : 'available'
+    const rawLast = node.attrs.last
+    const lastSeen =
+      rawLast !== undefined && rawLast !== 'deny' && Number.isFinite(Number(rawLast))
+        ? Number(rawLast)
+        : undefined
+
+    return {
+      id: from,
+      presences: {
+        [from]: {
+          lastKnownPresence,
+          ...(lastSeen !== undefined ? { lastSeen } : {}),
+        },
+      },
+    }
+  }
+
+  if (node.tag === 'chatstate') {
+    const participant = asNonEmptyString(node.attrs.participant) ?? from
+    const composingNode = BinaryProtocol.getChildNode(node, 'composing')
+    const pausedNode = BinaryProtocol.getChildNode(node, 'paused')
+
+    let lastKnownPresence: PresenceType | null = null
+    if (composingNode) {
+      lastKnownPresence = composingNode.attrs.media === 'audio' ? 'recording' : 'composing'
+    } else if (pausedNode) {
+      lastKnownPresence = 'paused'
+    }
+
+    if (!lastKnownPresence) return null
+
+    return {
+      id: from,
+      presences: {
+        [participant]: {
+          lastKnownPresence,
+        },
+      },
+    }
+  }
+
+  return null
+}
+
+/**
+ * Converte uma stanza `<receipt>` (entrega, leitura, reprodução de áudio ou retry) em `MessageUpdateEvent`.
+ */
+export function parseReceiptNode(node: BinaryNode, meId?: string): MessageUpdateEvent {
+  const from = asNonEmptyString(node.attrs.from)
+  if (!from) return []
+
+  const participant = asNonEmptyString(node.attrs.participant)
+  const recipient = asNonEmptyString(node.attrs.recipient)
+  const rawType = asNonEmptyString(node.attrs.type)
+
+  let status: WAMessageStatusValue | undefined
+  if (!rawType) {
+    status = WAMessageStatus.DELIVERY_ACK
+  } else if (rawType === 'read' || rawType === 'read-self') {
+    status = WAMessageStatus.READ
+  } else if (rawType === 'played') {
+    status = WAMessageStatus.PLAYED
+  } else if (rawType === 'sender') {
+    status = WAMessageStatus.SERVER_ACK
+  } else if (rawType === 'retry') {
+    status = WAMessageStatus.ERROR
+  } else {
+    return []
+  }
+
+  const ids: string[] = []
+  const primaryId = asNonEmptyString(node.attrs.id)
+  if (primaryId) ids.push(primaryId)
+
+  const listNode = BinaryProtocol.getChildNode(node, 'list')
+  if (listNode) {
+    for (const item of BinaryProtocol.getChildrenNodes(listNode, 'item')) {
+      const itemId = asNonEmptyString(item.attrs.id)
+      if (itemId && !ids.includes(itemId)) {
+        ids.push(itemId)
+      }
+    }
+  }
+
+  if (ids.length === 0) return []
+
+  const isGroup = from.endsWith('@g.us')
+  const normalizedMe = meId ? normalizeUserJid(meId) : ''
+  const isFromMeSender = Boolean(normalizedMe && normalizeUserJid(from) === normalizedMe)
+  const remoteJid = !isGroup && isFromMeSender && recipient ? recipient : from
+  const fromMe = rawType !== 'read-self'
+
+  return ids.map((id) => ({
+    key: {
+      remoteJid,
+      id,
+      fromMe,
+      ...(participant ? { participant } : {}),
+    },
+    update: {
+      status,
+    },
+  }))
+}
+
+export interface ParsedGroupNotification {
+  groupsUpsert: GroupMetadata[]
+  groupsUpdate: GroupUpdate[]
+  participantsUpdates: GroupParticipantsUpdateEvent[]
+  chatsUpsert: Chat[]
+  chatsUpdate: Array<Partial<Chat> & { id: string }>
+  lidMappings: LIDPNPair[]
+}
+
+/**
+ * Converte uma stanza `<notification type="w:gp2">` em eventos estruturados de grupo
+ * (`groups.upsert`, `groups.update`, `group-participants.update`, `chats.upsert`, `chats.update`).
+ */
+export function parseGroupNotificationNode(node: BinaryNode): ParsedGroupNotification {
+  const result: ParsedGroupNotification = {
+    groupsUpsert: [],
+    groupsUpdate: [],
+    participantsUpdates: [],
+    chatsUpsert: [],
+    chatsUpdate: [],
+    lidMappings: [],
+  }
+
+  const groupJid = asNonEmptyString(node.attrs.from)
+  if (!groupJid || !groupJid.endsWith('@g.us')) return result
+
+  const author = asNonEmptyString(node.attrs.participant)
+  const timestamp = Number(node.attrs.t) || Math.floor(Date.now() / 1000)
+  const children = Array.isArray(node.content) ? node.content : []
+
+  for (const child of children) {
+    if (child.tag === 'create') {
+      const groupNode = BinaryProtocol.getChildNode(child, 'group')
+      if (groupNode) {
+        const meta = extractGroupMetadata(groupNode)
+        result.groupsUpsert.push(meta)
+        result.chatsUpsert.push({
+          id: meta.id,
+          name: meta.subject,
+          conversationTimestamp: meta.creation ?? timestamp,
+        })
+      }
+    } else if (child.tag === 'subject') {
+      const subject = asNonEmptyString(child.attrs.subject)
+      if (subject !== undefined) {
+        const subjectOwner = asNonEmptyString(child.attrs.s_o) ?? author
+        const subjectTime = Number(child.attrs.s_t) || timestamp
+        result.groupsUpdate.push({
+          id: groupJid,
+          subject,
+          ...(subjectOwner ? { subjectOwner } : {}),
+          subjectTime,
+        })
+        result.chatsUpdate.push({
+          id: groupJid,
+          name: subject,
+          conversationTimestamp: subjectTime,
+        })
+      }
+    } else if (child.tag === 'description') {
+      const bodyNode = BinaryProtocol.getChildNode(child, 'body')
+      const desc = readText(bodyNode) ?? ''
+      const descId = asNonEmptyString(child.attrs.id)
+      const descOwner = asNonEmptyString(child.attrs.participant) ?? author
+      result.groupsUpdate.push({
+        id: groupJid,
+        desc,
+        ...(descId ? { descId } : {}),
+        ...(descOwner ? { descOwner } : {}),
+      })
+    } else if (child.tag === 'locked' || child.tag === 'unlocked') {
+      result.groupsUpdate.push({
+        id: groupJid,
+        restrict: child.tag === 'locked',
+      })
+    } else if (child.tag === 'announcement' || child.tag === 'not_announcement') {
+      result.groupsUpdate.push({
+        id: groupJid,
+        announce: child.tag === 'announcement',
+      })
+    } else if (child.tag === 'ephemeral' || child.tag === 'not_ephemeral') {
+      result.groupsUpdate.push({
+        id: groupJid,
+        ephemeralDuration: child.tag === 'ephemeral' ? Number(child.attrs.expiration) || 0 : 0,
+      })
+    } else if (
+      child.tag === 'add' ||
+      child.tag === 'remove' ||
+      child.tag === 'promote' ||
+      child.tag === 'demote'
+    ) {
+      const participantNodes = BinaryProtocol.getChildrenNodes(child, 'participant')
+      const participants: string[] = []
+      for (const p of participantNodes) {
+        const jid = asNonEmptyString(p.attrs.jid)
+        if (!jid) continue
+        participants.push(jid)
+        const pn = asNonEmptyString(p.attrs.phone_number)
+        const lid = asNonEmptyString(p.attrs.lid)
+        if (jid.endsWith('@lid') && pn) {
+          result.lidMappings.push({ lid: jid, pn })
+        } else if (!jid.endsWith('@lid') && lid) {
+          result.lidMappings.push({ lid, pn: jid })
+        }
+      }
+
+      if (participants.length > 0) {
+        result.participantsUpdates.push({
+          id: groupJid,
+          ...(author ? { author } : {}),
+          participants,
+          action: child.tag,
+        })
+      }
+    }
+  }
+
+  return result
+}
+
+export interface ParsedContactOrChatNotification {
+  contactsUpsert: Contact[]
+  contactsUpdate: Array<Partial<Contact> & { id: string }>
+  chatsUpsert: Chat[]
+  chatsUpdate: Array<Partial<Chat> & { id: string }>
+  chatsDelete: string[]
+  messagesDelete: MessageDeleteEvent[]
+  lidMappings: LIDPNPair[]
+}
+
+/**
+ * Converte stanzas `<notification type="contacts" | "picture" | "chat">` em eventos de contatos/conversas.
+ */
+export function parseContactAndChatNotificationNode(
+  node: BinaryNode
+): ParsedContactOrChatNotification {
+  const result: ParsedContactOrChatNotification = {
+    contactsUpsert: [],
+    contactsUpdate: [],
+    chatsUpsert: [],
+    chatsUpdate: [],
+    chatsDelete: [],
+    messagesDelete: [],
+    lidMappings: [],
+  }
+
+  const notifType = asNonEmptyString(node.attrs.type)
+  const from = asNonEmptyString(node.attrs.from)
+  const children = Array.isArray(node.content) ? node.content : []
+
+  if (notifType === 'picture' && from) {
+    const hasSet = Boolean(BinaryProtocol.getChildNode(node, 'set'))
+    const hasDelete = Boolean(BinaryProtocol.getChildNode(node, 'delete'))
+    if (hasSet || hasDelete) {
+      result.contactsUpdate.push({
+        id: from,
+        imgUrl: hasSet ? 'changed' : null,
+      })
+    }
+    return result
+  }
+
+  if (notifType === 'contacts') {
+    for (const child of children) {
+      const items = [
+        ...BinaryProtocol.getChildrenNodes(child, 'contact'),
+        ...BinaryProtocol.getChildrenNodes(child, 'user'),
+      ]
+      const nodesToParse = items.length > 0 ? items : [child]
+
+      for (const item of nodesToParse) {
+        const jid = asNonEmptyString(item.attrs.jid) ?? asNonEmptyString(item.attrs.id)
+        if (!jid) continue
+
+        const name = asNonEmptyString(item.attrs.name) ?? asNonEmptyString(item.attrs.full_name)
+        const notify = asNonEmptyString(item.attrs.notify) ?? asNonEmptyString(item.attrs.pushname)
+        const verifiedName = asNonEmptyString(item.attrs.verified_name)
+        const phoneNumber = asNonEmptyString(item.attrs.phone_number)
+        const lid = asNonEmptyString(item.attrs.lid)
+
+        if (jid.endsWith('@lid') && phoneNumber) {
+          result.lidMappings.push({ lid: jid, pn: phoneNumber })
+        } else if (!jid.endsWith('@lid') && lid) {
+          result.lidMappings.push({ lid, pn: jid })
+        }
+
+        const contactObj: Contact = {
+          id: jid,
+          ...(lid ? { lid } : {}),
+          ...(phoneNumber ? { phoneNumber } : {}),
+          ...(name ? { name } : {}),
+          ...(notify ? { notify } : {}),
+          ...(verifiedName ? { verifiedName } : {}),
+        }
+
+        if (child.tag === 'add' || child.tag === 'upsert') {
+          result.contactsUpsert.push(contactObj)
+        } else {
+          result.contactsUpdate.push(contactObj)
+        }
+      }
+    }
+    return result
+  }
+
+  if (notifType === 'chat') {
+    for (const child of children) {
+      const chatJid = asNonEmptyString(child.attrs.jid) ?? asNonEmptyString(child.attrs.id) ?? from
+      if (!chatJid) continue
+
+      if (child.tag === 'delete') {
+        result.chatsDelete.push(chatJid)
+      } else if (child.tag === 'clear') {
+        result.messagesDelete.push({ jid: chatJid, all: true })
+      } else if (child.tag === 'upsert' || child.tag === 'add') {
+        result.chatsUpsert.push({
+          id: chatJid,
+          ...(asNonEmptyString(child.attrs.name) ? { name: String(child.attrs.name) } : {}),
+          ...(child.attrs.t !== undefined ? { conversationTimestamp: Number(child.attrs.t) } : {}),
+          ...(child.attrs.unread !== undefined ? { unreadCount: Number(child.attrs.unread) } : {}),
+        })
+      } else if (
+        child.tag === 'update' ||
+        child.tag === 'archive' ||
+        child.tag === 'pin' ||
+        child.tag === 'mute'
+      ) {
+        const update: Partial<Chat> & { id: string } = { id: chatJid }
+        if (asNonEmptyString(child.attrs.name)) update.name = String(child.attrs.name)
+        if (child.attrs.t !== undefined) update.conversationTimestamp = Number(child.attrs.t)
+        if (child.attrs.unread !== undefined) update.unreadCount = Number(child.attrs.unread)
+        if (child.tag === 'archive' || child.attrs.archived !== undefined) {
+          update.archived = child.attrs.archived !== 'false' && child.attrs.value !== 'false'
+        }
+        if (child.tag === 'pin' || child.attrs.pinned !== undefined) {
+          update.pinned = Number(child.attrs.pinned ?? child.attrs.t ?? 1)
+        }
+        if (child.tag === 'mute' || child.attrs.mute !== undefined) {
+          update.muteEndTime = Number(child.attrs.mute ?? child.attrs.expiration ?? 0)
+        }
+        result.chatsUpdate.push(update)
+      }
+    }
+  }
+
+  return result
+}
+
+/**
+ * Converte um payload `WAHistorySync` decodificado em `MessagingHistorySetEvent` + pares `LID <-> PN`.
+ */
+export function buildHistorySyncEvent(
+  history: WAHistorySync,
+  notification?: WAHistorySyncNotification
+): { event: MessagingHistorySetEvent; lidMappings: LIDPNPair[] } {
+  const chats: Chat[] = []
+  const messages: WAMessage[] = []
+  const contactsMap = new Map<string, Contact>()
+  const lidMappings: LIDPNPair[] = []
+
+  for (const mapping of history.phoneNumberToLidMappings) {
+    if (mapping.lidJid && mapping.pnJid) {
+      lidMappings.push({ lid: mapping.lidJid, pn: mapping.pnJid })
+    }
+  }
+
+  for (const pn of history.pushnames) {
+    if (!pn.id) continue
+    const existing = contactsMap.get(pn.id) ?? { id: pn.id }
+    if (pn.pushname) {
+      existing.notify = pn.pushname
+    }
+    contactsMap.set(pn.id, existing)
+  }
+
+  for (const conv of history.conversations) {
+    if (conv.lidJid && conv.pnJid) {
+      lidMappings.push({ lid: conv.lidJid, pn: conv.pnJid })
+    } else if (conv.id.endsWith('@lid') && conv.pnJid) {
+      lidMappings.push({ lid: conv.id, pn: conv.pnJid })
+    } else if (!conv.id.endsWith('@lid') && !conv.id.endsWith('@g.us') && conv.lidJid) {
+      lidMappings.push({ lid: conv.lidJid, pn: conv.id })
+    }
+
+    chats.push({
+      id: conv.id,
+      ...(conv.name ? { name: conv.name } : {}),
+      ...(conv.conversationTimestamp !== undefined
+        ? { conversationTimestamp: conv.conversationTimestamp }
+        : {}),
+      ...(conv.unreadCount !== undefined ? { unreadCount: conv.unreadCount } : {}),
+      ...(conv.archived !== undefined ? { archived: conv.archived } : {}),
+      ...(conv.messages.length > 0 ? { messages: conv.messages } : {}),
+    })
+
+    if (!conv.id.endsWith('@g.us') && (conv.name || conv.pnJid || conv.lidJid)) {
+      const existing = contactsMap.get(conv.id) ?? { id: conv.id }
+      if (conv.name) existing.name = conv.name
+      if (conv.pnJid) existing.phoneNumber = conv.pnJid
+      if (conv.lidJid) existing.lid = conv.lidJid
+      contactsMap.set(conv.id, existing)
+    }
+
+    for (const msg of conv.messages) {
+      messages.push(msg)
+    }
+  }
+
+  const progress = history.progress ?? notification?.progress
+  const event: MessagingHistorySetEvent = {
+    chats,
+    contacts: Array.from(contactsMap.values()),
+    messages,
+    syncType: history.syncType ?? notification?.syncType,
+    ...(progress !== undefined ? { progress } : {}),
+    ...(progress === 100 ? { isLatest: true } : {}),
+    ...(notification?.peerDataOperationRequestId
+      ? { peerDataRequestSessionId: notification.peerDataOperationRequestId }
+      : {}),
+  }
+
+  return { event, lidMappings }
+}

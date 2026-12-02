@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -46,12 +46,23 @@
 
     <main class="content">
       <h1>Guia Completo de Envio de Mensagens 📩</h1>
-      <p>O método <code>sock.sendMessage(jid, content, options)</code> permite enviar todos os formatos suportados pelo WhatsApp.</p>
+      <p>
+        O método <code>sock.sendMessage(jid, content, options)</code> codifica o payload em Protobuf <code>WAProto.Message</code>, realiza o upload criptografado de mídias na CDN da Meta (<code>url</code> / <code>directPath</code>), cifra o pacote via <strong>Signal E2EE</strong> (<code>pkmsg</code>/<code>msg</code> 1:1 ou <code>skmsg</code> em grupos) e retorna <code>{ key, messageTimestamp, messageId, message }</code>.
+      </p>
 
-      <h2>1. Mensagem de Texto</h2>
-      <pre><code>await sock.sendMessage(jid, { text: 'Olá mundo!' })</code></pre>
+      <h2>1. Mensagem de Texto e Link Preview</h2>
+      <pre><code>const res = await sock.sendMessage(jid, {
+  text: 'Confira a documentação: https://cdteammods.github.io/CDWa/',
+  linkPreview: {
+    title: 'CDWA - Documentação Oficial',
+    description: 'Motor WhatsApp Web Multi-Device em Node.js e TypeScript',
+    canonicalUrl: 'https://cdteammods.github.io/CDWa/',
+  },
+})
 
-      <h2>2. Mensagem de Imagem (Buffer ou URL)</h2>
+console.log(res.key.id, res.messageTimestamp)</code></pre>
+
+      <h2>2. Mensagem de Imagem (Buffer, Stream ou URL)</h2>
       <pre><code>await sock.sendMessage(jid, {
   image: { url: 'https://exemplo.com/foto.jpg' },
   caption: 'Legenda da foto!',
@@ -66,18 +77,28 @@
 
       <h2>4. Áudio e Notas de Voz (PTT)</h2>
       <pre><code>await sock.sendMessage(jid, {
-  audio: { url: 'https://exemplo.com/audio.mp3' },
-  ptt: true, // Envia como áudio gravado no microfone (azul)
+  audio: { url: 'https://exemplo.com/audio.ogg' },
+  mimetype: 'audio/ogg; codecs=opus',
+  ptt: true, // Envia como nota de voz gravada no microfone (azul)
+  seconds: 15, // Duração opcional exibida no player PTT
 })</code></pre>
 
-      <h2>5. Documentos</h2>
+      <h2>5. Figurinhas (Stickers)</h2>
+      <pre><code>await sock.sendMessage(jid, {
+  sticker: webpBuffer,
+  mimetype: 'image/webp',
+  width: 512,
+  height: 512,
+})</code></pre>
+
+      <h2>6. Documentos</h2>
       <pre><code>await sock.sendMessage(jid, {
   document: { url: 'https://exemplo.com/arquivo.pdf' },
   mimetype: 'application/pdf',
   fileName: 'documento.pdf',
 })</code></pre>
 
-      <h2>6. Localização GPS</h2>
+      <h2>7. Localização GPS</h2>
       <pre><code>await sock.sendMessage(jid, {
   location: {
     degreesLatitude: -23.55052,
@@ -87,7 +108,7 @@
   },
 })</code></pre>
 
-      <h2>7. Reações com Emojis</h2>
+      <h2>8. Reações com Emojis</h2>
       <pre><code>await sock.sendMessage(jid, {
   react: {
     text: '🚀',

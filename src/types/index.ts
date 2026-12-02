@@ -44,7 +44,12 @@ export interface AuthenticationCreds {
   me?: {
     id: string
     name?: string
+    lid?: string
   }
+  /** Indica se o dispositivo já concluiu o registro/pareamento Multi-Device */
+  registered: boolean
+  /** Código de pareamento de 8 dígitos gerado via `requestPairingCode(phoneNumber)` */
+  pairingCode?: string
   /** Metadados da conta associada */
   account?: Record<string, unknown>
   /** Identidades de dispositivos vinculados */
@@ -95,6 +100,8 @@ export interface AuthenticationState {
   creds: AuthenticationCreds
   /** Repositório de persistência de chaves criptográficas do Signal */
   keys: SignalKeyStore
+  /** Callback opcional para persistir atualizações de `creds` no armazenamento */
+  saveCreds?: () => Promise<void>
 }
 
 /**
@@ -129,6 +136,16 @@ export interface SocketConfig {
   keepAliveIntervalMs?: number
   /** Imprimir QR Code no terminal automaticamente quando gerado */
   printQRInTerminal?: boolean
+  /** Solicitar sincronização completa do histórico de conversas no pareamento inicial (Padrão: false) */
+  syncFullHistory?: boolean
+  /** Callback opcional para decidir se um lote de sincronização de histórico deve ser processado */
+  shouldSyncHistoryMessage?: (notification: {
+    syncType?: number
+    chunkOrder?: number
+    progress?: number
+  }) => boolean
+  /** Callback opcional para ignorar eventos de determinados JIDs (ex.: newsletters, status@broadcast) */
+  shouldIgnoreJid?: (jid: string) => boolean
   /** Estado de autenticação obtido via `useSecureAuthState()` */
   auth?: AuthenticationState
   /** Configurações de segurança para armazenamento em disco */

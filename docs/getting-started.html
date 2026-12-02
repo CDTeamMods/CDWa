@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -51,6 +51,9 @@
       <h2>1. Instalação</h2>
       <pre><code>npm install @cdteam/cdwa</code></pre>
 
+      <p>Ou instale diretamente do repositório GitHub (o script <code>prepare</code> gera o diretório <code>dist/</code> automaticamente):</p>
+      <pre><code>npm install github:CDTeamMods/CDWa</code></pre>
+
       <p>Para projetos TypeScript, garanta que possui as definições de tipo:</p>
       <pre><code>npm install -D @types/node typescript</code></pre>
 
@@ -58,11 +61,19 @@
       <p>Você pode usar o CDWA diretamente em projetos JavaScript sem precisar de compiladores ou TypeScript:</p>
 
       <h3>Com ES Modules (import - .js)</h3>
-      <pre><code>import makeWASocket, { useSecureAuthState } from '@cdteam/cdwa'
+      <pre><code>import makeWASocket, {
+  useSecureAuthState,
+  fetchLatestWaWebVersion
+} from '@cdteam/cdwa'
 
 async function start() {
   const auth = await useSecureAuthState('./auth_info', 'senha-secreta')
-  const sock = makeWASocket({ auth, printQRInTerminal: true })
+  const { version } = await fetchLatestWaWebVersion()
+  const sock = makeWASocket({ auth, version, printQRInTerminal: true })
+
+  sock.on('creds.update', (update) => {
+    console.log('🔑 Credenciais atualizadas:', update)
+  })
 
   sock.on('connection.update', (update) => {
     if (update.qr) console.log('QR Code:', update.qr)
@@ -70,6 +81,12 @@ async function start() {
   })
 
   await sock.connect()
+
+  // Opcional: pareamento sem câmera por código de 8 dígitos
+  // if (!auth.creds.registered) {
+  //   const code = await sock.requestPairingCode('5511999999999')
+  //   console.log('Código de pareamento:', code)
+  // }
 }
 
 start()</code></pre>

@@ -5,6 +5,106 @@ import { promises as fs } from 'fs'
 import path from 'path'
 
 /**
+ * Representação JSON padronizada de buffers binários (`Uint8Array` / `Buffer`) gerada por `BufferJSON.replacer`.
+ */
+export interface SerializedBufferJSON {
+  type: 'Buffer'
+  data: string
+}
+
+interface RawBufferLikeObject {
+  type?: unknown
+  __type?: unknown
+  buffer?: unknown
+  data?: unknown
+  value?: unknown
+}
+
+function isObjectRecord(value: unknown): value is RawBufferLikeObject {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Serializador e desserializador JSON padronizado para `Buffer` e `Uint8Array` em credenciais e chaves Signal.
+ *
+ * Compatível com o formato `BufferJSON` do Baileys (`{ type: 'Buffer', data: '<base64>' }`) e retrocompatível
+ * com o formato legado do CDWA (`{ __type: 'Buffer', data: '<base64>' }`) e o formato nativo do Node.js
+ * (`{ type: 'Buffer', data: number[] }`).
+ *
+ * Ideal para stores externos (MongoDB, PostgreSQL, Redis, S3) que precisam persistir `AuthenticationCreds`
+ * e registros de `SignalKeyStore` contendo chaves Curve25519 e assinaturas binárias.
+ *
+ * @example
+ * ```ts
+ * import { BufferJSON, initAuthCreds } from '@cdteam/cdwa'
+ *
+ * const creds = initAuthCreds()
+ * const serialized = JSON.stringify(creds, BufferJSON.replacer)
+ * // Salve `serialized` (preferencialmente criptografado) no MongoDB / Redis / SQL
+ * const restored = JSON.parse(serialized, BufferJSON.reviver)
+ * ```
+ */
+export const BufferJSON = {
+  /**
+   * Replacer para `JSON.stringify` que converte `Buffer` e `Uint8Array` em `{ type: 'Buffer', data: '<base64>' }`.
+   */
+  replacer: (_key: string, value: unknown): unknown => {
+    if (Buffer.isBuffer(value)) {
+      return {
+        type: 'Buffer',
+        data: value.toString('base64'),
+      } satisfies SerializedBufferJSON
+    }
+
+    if (value instanceof Uint8Array) {
+      return {
+        type: 'Buffer',
+        data: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64'),
+      } satisfies SerializedBufferJSON
+    }
+
+    if (isObjectRecord(value) && (value.type === 'Buffer' || value.__type === 'Buffer')) {
+      if (Array.isArray(value.data)) {
+        return {
+          type: 'Buffer',
+          data: Buffer.from(value.data as number[]).toString('base64'),
+        } satisfies SerializedBufferJSON
+      }
+      if (typeof value.data === 'string') {
+        return {
+          type: 'Buffer',
+          data: value.data,
+        } satisfies SerializedBufferJSON
+      }
+    }
+
+    return value
+  },
+
+  /**
+   * Reviver para `JSON.parse` que reconstrói instâncias `Buffer` (subclasse de `Uint8Array`) a partir de
+   * `{ type: 'Buffer', data }`, `{ __type: 'Buffer', data }` ou `{ buffer: true, data/value }`.
+   */
+  reviver: (_key: string, value: unknown): unknown => {
+    if (
+      isObjectRecord(value) &&
+      (value.type === 'Buffer' || value.__type === 'Buffer' || value.buffer === true)
+    ) {
+      const raw = value.data ?? value.value
+      if (typeof raw === 'string') {
+        return Buffer.from(raw, 'base64')
+      }
+      if (Array.isArray(raw)) {
+        return Buffer.from(raw as number[])
+      }
+      return Buffer.alloc(0)
+    }
+
+    return value
+  },
+}
+
+/**
  * Cria credenciais limpas para uma nova sessão Multi-Device do WhatsApp.
  *
  * Gera pares de chaves Curve25519 para handshake Noise, chave de identidade do Signal,
@@ -37,6 +137,7 @@ export function initAuthCreds(): AuthenticationCreds {
     },
     registrationId: Math.floor(Math.random() * 16384),
     advSecretKey: Buffer.from(randomBytes(32)).toString('base64'),
+    registered: false,
     firstUnuploadedPreKeyId: 1,
     nextPreKeyId: 1,
   }
@@ -51,6 +152,7 @@ export function initAuthCreds(): AuthenticationCreds {
 export class EncryptedFileAuthState {
   private folderPath: string
   private passphrase?: string
+  private writeChain: Promise<void> = Promise.resolve()
 
   /**
    * Inicializa o gerenciador de estado de autenticação em disco.
@@ -73,14 +175,36 @@ export class EncryptedFileAuthState {
   }
 
   /**
-   * Retorna o caminho absoluto do arquivo correspondente à chave solicitada.
+   * Retorna o caminho absoluto do arquivo correspondente à chave solicitada,
+   * sanitizando caracteres inválidos no sistema de arquivos (ex.: `:` e `/` no Windows/POSIX).
    *
    * @param filename - Nome da chave/arquivo sem extensão.
    * @returns Caminho completo do arquivo JSON no disco.
    * @internal
    */
   private getFilePath(filename: string): string {
-    return path.join(this.folderPath, `${filename}.json`)
+    const safeName = filename.replace(/\//g, '__').replace(/:/g, '-')
+    return path.join(this.folderPath, `${safeName}.json`)
+  }
+
+  /**
+   * Remove um registro persistido em disco de forma serializada.
+   *
+   * @param key - Identificador único do recurso a remover.
+   */
+  async remove(key: string): Promise<void> {
+    const task = async () => {
+      const filePath = this.getFilePath(key)
+      try {
+        await fs.unlink(filePath)
+      } catch {
+        // Ignora se o arquivo já não existir
+      }
+    }
+
+    const next = this.writeChain.then(task, task)
+    this.writeChain = next.catch(() => {})
+    return next
   }
 
   /**
@@ -90,21 +214,22 @@ export class EncryptedFileAuthState {
    * @param data - Dados a serem serializados e persistidos.
    */
   async save(key: string, data: unknown): Promise<void> {
-    await this.ensureDir()
-    const filePath = this.getFilePath(key)
-    const jsonString = JSON.stringify(data, (_, value) => {
-      if (value instanceof Uint8Array) {
-        return { __type: 'Buffer', data: Buffer.from(value).toString('base64') }
-      }
-      return value
-    })
+    const task = async () => {
+      await this.ensureDir()
+      const filePath = this.getFilePath(key)
+      const jsonString = JSON.stringify(data, BufferJSON.replacer)
 
-    if (this.passphrase) {
-      const encrypted = CryptoEngine.encryptAtRest(new TextEncoder().encode(jsonString), this.passphrase)
-      await fs.writeFile(filePath, JSON.stringify(encrypted), 'utf-8')
-    } else {
-      await fs.writeFile(filePath, jsonString, 'utf-8')
+      if (this.passphrase) {
+        const encrypted = CryptoEngine.encryptAtRest(new TextEncoder().encode(jsonString), this.passphrase)
+        await fs.writeFile(filePath, JSON.stringify(encrypted), 'utf-8')
+      } else {
+        await fs.writeFile(filePath, jsonString, 'utf-8')
+      }
     }
+
+    const next = this.writeChain.then(task, task)
+    this.writeChain = next.catch(() => {})
+    return next
   }
 
   /**
@@ -126,12 +251,7 @@ export class EncryptedFileAuthState {
         jsonString = new TextDecoder().decode(decryptedBytes)
       }
 
-      return JSON.parse(jsonString, (_, value) => {
-        if (value && value.__type === 'Buffer') {
-          return new Uint8Array(Buffer.from(value.data, 'base64'))
-        }
-        return value
-      }) as T
+      return JSON.parse(jsonString, BufferJSON.reviver) as T
     } catch {
       return null
     }
@@ -157,7 +277,11 @@ export class EncryptedFileAuthState {
       set: async (data: Record<string, Record<string, unknown>>): Promise<void> => {
         for (const [type, entries] of Object.entries(data)) {
           for (const [id, value] of Object.entries(entries)) {
-            await this.save(`${type}-${id}`, value)
+            if (value === null || value === undefined) {
+              await this.remove(`${type}-${id}`)
+            } else {
+              await this.save(`${type}-${id}`, value)
+            }
           }
         }
       },
@@ -194,11 +318,18 @@ export async function useSecureAuthState(
   if (!creds) {
     creds = initAuthCreds()
     await storage.save('creds', creds)
+  } else if (typeof creds.registered !== 'boolean') {
+    creds.registered = Boolean(creds.me?.id)
+  }
+
+  const saveCreds = async (): Promise<void> => {
+    await storage.save('creds', creds)
   }
 
   return {
     creds,
     keys: storage.createKeyStore(),
+    saveCreds,
   }
 }
 

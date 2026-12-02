@@ -10,7 +10,7 @@
   <aside class="sidebar">
     <a href="index.html" class="brand">
       <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.2.0</span>
+      <span class="brand-badge">v0.3.0</span>
     </a>
 
     <div class="nav-title">Primeiros Passos</div>
@@ -70,13 +70,16 @@ const node = BinaryProtocol.createNode('iq', {
   xmlns: 'pair-device',
 })</code></pre>
 
-      <h2>3. Blindagem de Credenciais (Criptografia At-Rest)</h2>
+      <h2>3. Blindagem de Credenciais e Pareamento Seguro</h2>
       <div class="callout warning">
         <div class="callout-title">O Risco do Baileys Tradicional</div>
         No Baileys, salvar credenciais com <code>useMultiFileAuthState</code> gera arquivos JSON com chaves privadas em texto puro. Se seu servidor for violado, suas sessões são expostas.
       </div>
       <p>
-        O CDWA resolve isso na raiz: todas as credenciais gravadas no disco passam por derivação de chave via <strong>HKDF-SHA256</strong> e são cifradas com <strong>AES-256-GCM</strong> usando sua senha mestra.
+        O CDWA resolve isso na raiz: todas as credenciais gravadas no disco passam por derivação de chave via <strong>HKDF-SHA256</strong> e são cifradas com <strong>AES-256-GCM</strong> usando sua senha mestra, com gravações sequenciais livres de <em>race condition</em> e persistência automática de <code>creds.me</code> e <code>creds.registered</code> no <code>pair-success</code>.
+      </p>
+      <p>
+        No pareamento por número de telefone (<code>sock.requestPairingCode(phoneNumber)</code>), o código de 8 caracteres em <strong>Base32 Crockford</strong> deriva uma chave AES-256 via <strong>PBKDF2-HMAC-SHA256 (131.072 iterações)</strong> e cifra a chave pública efêmera com <strong>AES-256-CTR</strong> antes do envio da stanza <code>link_code_companion_reg</code>.
       </p>
     </main>
 

@@ -1,8 +1,43 @@
-import { randomBytes, createCipheriv, createHmac } from 'crypto'
+import { randomBytes, createCipheriv, createDecipheriv, createHmac, timingSafeEqual } from 'crypto'
+import { Readable } from 'stream'
 import { sha256 } from '@noble/hashes/sha256'
+import { BinaryProtocol } from '../binary/index.js'
 import { CryptoEngine } from '../crypto/index.js'
+import { BrowserProfile } from '../safety/browser.js'
+import type { BinaryNode } from '../types/index.js'
+import { normalizeMessageContent, type WAMessage, type WAMessageContent } from './proto.js'
 
-export type MediaType = 'image' | 'video' | 'audio' | 'document'
+export type MediaType = 'image' | 'video' | 'audio' | 'document' | 'sticker'
+
+export type DownloadableMediaType =
+  | MediaType
+  | 'ptt'
+  | 'ptv'
+  | 'thumbnail-link'
+  | 'thumbnail-image'
+  | 'thumbnail-video'
+  | 'thumbnail-document'
+  | 'md-msg-hist'
+  | 'md-app-state'
+
+export interface DownloadableMedia {
+  mediaKey?: Uint8Array | Buffer | string
+  directPath?: string
+  url?: string
+  fileEncSha256?: Uint8Array | Buffer | string
+  fileSha256?: Uint8Array | Buffer | string
+}
+
+export interface DownloadMediaOptions {
+  /** Implementação customizada de `fetch` (útil para testes ou proxy) */
+  fetchImpl?: typeof fetch
+  /** Timeout de download em milissegundos (Padrão: 30000ms) */
+  timeoutMs?: number
+  /** Cabeçalhos HTTP adicionais enviados na requisição de download */
+  headers?: Record<string, string>
+  /** Valida também `fileSha256` e `fileEncSha256` quando presentes no objeto (Padrão: true) */
+  verifySha256?: boolean
+}
 
 export interface EncryptedMediaResult {
   mediaKey: Uint8Array
@@ -12,11 +47,192 @@ export interface EncryptedMediaResult {
   mac: Uint8Array
 }
 
-const MEDIA_HKDF_INFO: Record<MediaType, string> = {
+/**
+ * Dados de conexão retornados pela stanza `media_conn` do WhatsApp para upload na CDN da Meta.
+ */
+export interface MediaConnectionInfo {
+  auth: string
+  ttl: number
+  fetchDate: Date
+  hosts: Array<{
+    hostname: string
+    maxContentLengthBytes?: number
+  }>
+}
+
+/**
+ * Resultado do upload de uma mídia criptografada para os servidores CDN da Meta (`mmg.whatsapp.net`).
+ */
+export interface MediaUploadResult {
+  url: string
+  directPath: string
+  mediaKeyTimestamp: number
+}
+
+const MEDIA_HKDF_INFO: Record<DownloadableMediaType, string> = {
   image: 'WhatsApp Image Keys',
+  sticker: 'WhatsApp Image Keys',
   video: 'WhatsApp Video Keys',
+  ptv: 'WhatsApp Video Keys',
   audio: 'WhatsApp Audio Keys',
+  ptt: 'WhatsApp Audio Keys',
   document: 'WhatsApp Document Keys',
+  'thumbnail-link': 'WhatsApp Link Thumbnail Keys',
+  'thumbnail-image': 'WhatsApp Image Thumbnail Keys',
+  'thumbnail-video': 'WhatsApp Video Thumbnail Keys',
+  'thumbnail-document': 'WhatsApp Document Thumbnail Keys',
+  'md-msg-hist': 'WhatsApp History Keys',
+  'md-app-state': 'WhatsApp App State Keys',
+}
+
+const DEFAULT_MEDIA_HOST = 'https://mmg.whatsapp.net'
+
+function toUint8Array(input: Uint8Array | Buffer | string | undefined): Uint8Array | undefined {
+  if (!input) return undefined
+  if (typeof input === 'string') {
+    return new Uint8Array(Buffer.from(input, 'base64'))
+  }
+  return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+}
+
+export const MEDIA_PATH_MAP: Record<MediaType, string> = {
+  image: '/mms/image',
+  sticker: '/mms/image',
+  video: '/mms/video',
+  audio: '/mms/audio',
+  document: '/mms/document',
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '')
+}
+
+/**
+ * Extrai informações de conexão da CDN da Meta (`auth`, `ttl`, `hosts`) a partir da resposta IQ `media_conn`.
+ */
+export function parseMediaConnResponse(iqNode: BinaryNode): MediaConnectionInfo {
+  const mediaConnNode = BinaryProtocol.getChildNode(iqNode, 'media_conn')
+  if (!mediaConnNode) {
+    throw new Error('Invalid media_conn response: missing <media_conn> child node')
+  }
+
+  const auth = String(mediaConnNode.attrs.auth ?? '')
+  if (!auth) {
+    throw new Error('Invalid media_conn response: missing auth token')
+  }
+
+  const ttl = Number(mediaConnNode.attrs.ttl) || 3600
+  const hostNodes = BinaryProtocol.getChildrenNodes(mediaConnNode, 'host')
+  const hosts = hostNodes
+    .map((h) => ({
+      hostname: String(h.attrs.hostname ?? ''),
+      ...(h.attrs.maxContentLengthBytes !== undefined
+        ? { maxContentLengthBytes: Number(h.attrs.maxContentLengthBytes) }
+        : {}),
+    }))
+    .filter((h) => h.hostname.length > 0)
+
+  if (hosts.length === 0) {
+    hosts.push({ hostname: 'mmg.whatsapp.net' })
+  }
+
+  return {
+    auth,
+    ttl,
+    fetchDate: new Date(),
+    hosts,
+  }
+}
+
+/**
+ * Constrói a stanza IQ `media_conn` para obter token de autenticação e hosts da CDN de mídia do WhatsApp.
+ */
+export function createMediaConnQueryNode(id?: string): BinaryNode {
+  return BinaryProtocol.createNode(
+    'iq',
+    {
+      to: 's.whatsapp.net',
+      type: 'set',
+      xmlns: 'w:m',
+      id: id ?? `media-conn-${Date.now()}`,
+    },
+    [BinaryProtocol.createNode('media_conn')]
+  )
+}
+
+/**
+ * Faz o upload do ciphertext criptografado (AES-256-CBC + HMAC-10b) para a CDN da Meta (`mmg.whatsapp.net`),
+ * tentando cada host disponível em `mediaConn.hosts` até obter `url` e `direct_path`.
+ */
+export async function uploadEncryptedMediaToMeta(params: {
+  encrypted: EncryptedMediaResult
+  mediaType: MediaType
+  mediaConn: MediaConnectionInfo
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+}): Promise<MediaUploadResult> {
+  const { encrypted, mediaType, mediaConn, fetchImpl = fetch, timeoutMs = 30000 } = params
+  const mediaPath = MEDIA_PATH_MAP[mediaType]
+  const encFileHash = encodeBase64Url(encrypted.fileEncSha256)
+  const hosts =
+    mediaConn.hosts.length > 0 ? mediaConn.hosts : [{ hostname: 'mmg.whatsapp.net' }]
+
+  let lastError: Error | undefined
+
+  for (const host of hosts) {
+    const uploadUrl = `https://${host.hostname}${mediaPath}/${encFileHash}?auth=${encodeURIComponent(
+      mediaConn.auth
+    )}&token=${encodeURIComponent(encFileHash)}`
+
+    const controller = new AbortController()
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
+
+    try {
+      const response = await fetchImpl(uploadUrl, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://web.whatsapp.com',
+          'Content-Type': 'application/octet-stream',
+          'User-Agent': BrowserProfile.getUserAgent(),
+        },
+        body: Buffer.from(encrypted.ciphertext),
+        signal: controller.signal,
+      })
+
+      if (!response.ok) {
+        throw new Error(`Meta CDN upload failed on ${host.hostname}: HTTP ${response.status}`)
+      }
+
+      const json = (await response.json()) as {
+        url?: string
+        direct_path?: string
+        directPath?: string
+      }
+
+      const directPath = json.direct_path ?? json.directPath ?? ''
+      const url = json.url || (directPath ? `https://${host.hostname}${directPath}` : '')
+
+      if (!url && !directPath) {
+        throw new Error(`Meta CDN upload on ${host.hostname} returned empty url/direct_path`)
+      }
+
+      return {
+        url,
+        directPath,
+        mediaKeyTimestamp: Math.floor(Date.now() / 1000),
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err))
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  throw lastError ?? new Error('Failed to upload media to Meta CDN')
 }
 
 /**
@@ -30,7 +246,7 @@ export class MediaCrypto {
    * Criptografa o buffer de arquivo de mídia de acordo com o padrão RFC do WhatsApp.
    *
    * @param mediaBuffer - Bytes originais do arquivo de mídia em memória.
-   * @param type - Tipo da mídia a ser cifrada: `'image'`, `'video'`, `'audio'` ou `'document'`.
+   * @param type - Tipo da mídia a ser cifrada: `'image'`, `'video'`, `'audio'`, `'document'` ou `'sticker'`.
    * @returns Estrutura `EncryptedMediaResult` contendo `mediaKey`, `ciphertext`, `fileSha256`, `fileEncSha256` e `mac`.
    * @example
    * ```ts
@@ -38,7 +254,7 @@ export class MediaCrypto {
    * console.log('Chave de mídia:', encrypted.mediaKey)
    * ```
    */
-  static encryptMedia(mediaBuffer: Uint8Array, type: MediaType): EncryptedMediaResult {
+  static encryptMedia(mediaBuffer: Uint8Array, type: DownloadableMediaType): EncryptedMediaResult {
     // 1. Gera uma chave aleatória de 32 bytes para a mídia
     const mediaKey = randomBytes(32)
     const info = MEDIA_HKDF_INFO[type]
@@ -79,4 +295,255 @@ export class MediaCrypto {
       mac: new Uint8Array(mac),
     }
   }
+
+  /**
+   * Descriptografa um payload de mídia do WhatsApp (inverso exato de `MediaCrypto.encryptMedia`),
+   * derivando `iv`, `cipherKey` e `macKey` via HKDF-SHA256, validando a tag HMAC-SHA256 de 10 bytes
+   * com comparação em tempo constante (`timingSafeEqual`) e decifrando com AES-256-CBC.
+   *
+   * @param encryptedBuffer - Bytes criptografados baixados da CDN da Meta (`[ciphertext] + [mac 10b]`).
+   * @param mediaKey - Chave de mídia de 32 bytes (`Uint8Array`, `Buffer` ou string base64).
+   * @param type - Tipo da mídia (`'image'`, `'video'`, `'audio'`, `'ptt'`, `'document'`, `'sticker'`, etc.).
+   * @param hashes - Hashes opcionais (`fileSha256` e `fileEncSha256`) para validação adicional de integridade.
+   * @returns `Buffer` contendo os bytes originais descriptografados da mídia.
+   * @throws {Error} Se o MAC for inválido, a chave estiver incorreta ou os hashes não corresponderem.
+   */
+  static decryptMedia(
+    encryptedBuffer: Uint8Array | Buffer,
+    mediaKey: Uint8Array | Buffer | string,
+    type: DownloadableMediaType,
+    hashes?: {
+      fileEncSha256?: Uint8Array | Buffer | string
+      fileSha256?: Uint8Array | Buffer | string
+    }
+  ): Buffer {
+    const rawCiphertext = toUint8Array(encryptedBuffer)
+    const rawKey = toUint8Array(mediaKey)
+    if (!rawKey || rawKey.length !== 32) {
+      throw new Error(`Invalid mediaKey length: expected 32 bytes, got ${rawKey?.length ?? 0}`)
+    }
+    if (!rawCiphertext || rawCiphertext.length <= 10) {
+      throw new Error('Encrypted media buffer is too short (missing 10-byte HMAC trailer)')
+    }
+
+    const expectedEncHash = toUint8Array(hashes?.fileEncSha256)
+    if (expectedEncHash && expectedEncHash.length > 0) {
+      const actualEncHash = sha256(rawCiphertext)
+      if (
+        actualEncHash.length !== expectedEncHash.length ||
+        !timingSafeEqual(actualEncHash, expectedEncHash)
+      ) {
+        throw new Error('Media fileEncSha256 verification failed')
+      }
+    }
+
+    const info = MEDIA_HKDF_INFO[type]
+    if (!info) {
+      throw new Error(`Unsupported media type for decryption: ${String(type)}`)
+    }
+
+    // 1. Expande mediaKey (32b) -> 112 bytes: [iv (16b), cipherKey (32b), macKey (32b), refKey (32b)]
+    const expandedKeys = CryptoEngine.deriveKey(rawKey, info, undefined, 112)
+    const iv = expandedKeys.subarray(0, 16)
+    const cipherKey = expandedKeys.subarray(16, 48)
+    const macKey = expandedKeys.subarray(48, 80)
+
+    // 2. Separa corpo cifrado e HMAC de 10 bytes
+    const encryptedBody = rawCiphertext.subarray(0, rawCiphertext.length - 10)
+    const receivedMac = rawCiphertext.subarray(rawCiphertext.length - 10)
+
+    // 3. Valida HMAC-SHA256(macKey, iv || encryptedBody)[0..10] em tempo constante
+    const hmac = createHmac('sha256', macKey)
+    hmac.update(iv)
+    hmac.update(encryptedBody)
+    const expectedMac = hmac.digest().subarray(0, 10)
+
+    if (!timingSafeEqual(expectedMac, receivedMac)) {
+      throw new Error('Media HMAC verification failed')
+    }
+
+    // 4. Descriptografa com AES-256-CBC
+    const decipher = createDecipheriv('aes-256-cbc', cipherKey, iv)
+    const decrypted = Buffer.concat([decipher.update(encryptedBody), decipher.final()])
+
+    // 5. Valida SHA-256 do arquivo original caso fornecido
+    const expectedFileHash = toUint8Array(hashes?.fileSha256)
+    if (expectedFileHash && expectedFileHash.length > 0) {
+      const actualFileHash = sha256(decrypted)
+      if (
+        actualFileHash.length !== expectedFileHash.length ||
+        !timingSafeEqual(actualFileHash, expectedFileHash)
+      ) {
+        throw new Error('Media fileSha256 verification failed')
+      }
+    }
+
+    return decrypted
+  }
+}
+
+function buildDownloadCandidateUrls(downloadable: DownloadableMedia): string[] {
+  const urls: string[] = []
+  if (downloadable.url && downloadable.url.startsWith('http')) {
+    urls.push(downloadable.url)
+  }
+  if (downloadable.directPath) {
+    const normalizedPath = downloadable.directPath.startsWith('/')
+      ? downloadable.directPath
+      : `/${downloadable.directPath}`
+    const directUrl = `${DEFAULT_MEDIA_HOST}${normalizedPath}`
+    if (!urls.includes(directUrl)) {
+      urls.push(directUrl)
+    }
+  }
+  return urls
+}
+
+async function fetchAndDecryptMediaBuffer(
+  downloadable: DownloadableMedia,
+  type: DownloadableMediaType,
+  options: DownloadMediaOptions = {}
+): Promise<Buffer> {
+  if (!downloadable || !downloadable.mediaKey) {
+    throw new Error('Cannot download media: missing mediaKey')
+  }
+
+  const candidateUrls = buildDownloadCandidateUrls(downloadable)
+  if (candidateUrls.length === 0) {
+    throw new Error('Cannot download media: missing url and directPath')
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch
+  const timeoutMs = options.timeoutMs ?? 30000
+  const verifySha256 = options.verifySha256 ?? true
+
+  let lastError: Error | undefined
+
+  for (const url of candidateUrls) {
+    const controller = new AbortController()
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
+
+    try {
+      const response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Origin: 'https://web.whatsapp.com',
+          'User-Agent': BrowserProfile.getUserAgent(),
+          ...(options.headers ?? {}),
+        },
+        signal: controller.signal,
+      })
+
+      if (!response.ok) {
+        throw new Error(`Failed to download media from CDN: HTTP ${response.status}`)
+      }
+
+      const arrayBuffer = await response.arrayBuffer()
+      const encryptedBytes = new Uint8Array(arrayBuffer)
+
+      return MediaCrypto.decryptMedia(
+        encryptedBytes,
+        downloadable.mediaKey,
+        type,
+        verifySha256
+          ? {
+              fileEncSha256: downloadable.fileEncSha256,
+              fileSha256: downloadable.fileSha256,
+            }
+          : undefined
+      )
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err))
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  throw lastError ?? new Error('Failed to download and decrypt media')
+}
+
+/**
+ * Baixa e descriptografa o conteúdo de uma mídia do WhatsApp (com validação HMAC-SHA256 + AES-256-CBC),
+ * retornando um `Readable` stream compatível com a assinatura do Baileys.
+ *
+ * @param downloadable - Objeto de mídia (`imageMessage`, `audioMessage`, `videoMessage`, `documentMessage`, `stickerMessage`).
+ * @param type - Tipo da mídia (`'image'`, `'video'`, `'audio'`, `'document'`, `'sticker'`, etc.).
+ * @param options - Opções adicionais de download (`timeoutMs`, `headers`, `fetchImpl`, `verifySha256`).
+ * @example
+ * ```ts
+ * const stream = await downloadContentFromMessage(msg.message.imageMessage, 'image')
+ * const chunks: Buffer[] = []
+ * for await (const chunk of stream) chunks.push(chunk)
+ * const buffer = Buffer.concat(chunks)
+ * ```
+ */
+export async function downloadContentFromMessage(
+  downloadable: DownloadableMedia,
+  type: DownloadableMediaType,
+  options: DownloadMediaOptions = {}
+): Promise<Readable> {
+  const decrypted = await fetchAndDecryptMediaBuffer(downloadable, type, options)
+  return Readable.from([decrypted])
+}
+
+function extractMediaPayloadFromContent(
+  content: WAMessageContent | undefined
+): { media: DownloadableMedia; type: DownloadableMediaType } | null {
+  const unwrapped = normalizeMessageContent(content)
+  if (!unwrapped) return null
+
+  if (unwrapped.imageMessage) return { media: unwrapped.imageMessage, type: 'image' }
+  if (unwrapped.videoMessage) return { media: unwrapped.videoMessage, type: 'video' }
+  if (unwrapped.ptvMessage) return { media: unwrapped.ptvMessage, type: 'video' }
+  if (unwrapped.audioMessage) return { media: unwrapped.audioMessage, type: 'audio' }
+  if (unwrapped.documentMessage) return { media: unwrapped.documentMessage, type: 'document' }
+  if (unwrapped.stickerMessage) return { media: unwrapped.stickerMessage, type: 'sticker' }
+
+  return null
+}
+
+/**
+ * Baixa e descriptografa a mídia contida em um `WAMessage` (ou `WAMessageContent`),
+ * desembrulhando automaticamente envelopes (`ephemeralMessage`, `viewOnceMessageV2`, `documentWithCaptionMessage`, etc.).
+ *
+ * @param message - Mensagem recebida (`WAMessage`) ou conteúdo Protobuf (`WAMessageContent`).
+ * @param type - Formato de retorno desejado: `'buffer'` ou `'stream'`.
+ * @param options - Opções de download (`timeoutMs`, `headers`, `fetchImpl`, `verifySha256`).
+ * @param _ctx - Parâmetro opcional de contexto mantido para compatibilidade com chamadas estilo Baileys.
+ * @example
+ * ```ts
+ * const buffer = await downloadMediaMessage(msg, 'buffer')
+ * ```
+ */
+export async function downloadMediaMessage(
+  message: WAMessage | WAMessageContent,
+  type: 'buffer',
+  options?: DownloadMediaOptions,
+  _ctx?: unknown
+): Promise<Buffer>
+export async function downloadMediaMessage(
+  message: WAMessage | WAMessageContent,
+  type: 'stream',
+  options?: DownloadMediaOptions,
+  _ctx?: unknown
+): Promise<Readable>
+export async function downloadMediaMessage(
+  message: WAMessage | WAMessageContent,
+  type: 'buffer' | 'stream',
+  options: DownloadMediaOptions = {},
+  _ctx?: unknown
+): Promise<Buffer | Readable> {
+  const content: WAMessageContent | undefined =
+    'key' in message ? message.message : (message as WAMessageContent)
+
+  const extracted = extractMediaPayloadFromContent(content)
+  if (!extracted) {
+    throw new Error('Message does not contain a downloadable media payload')
+  }
+
+  if (type === 'stream') {
+    return downloadContentFromMessage(extracted.media, extracted.type, options)
+  }
+
+  return fetchAndDecryptMediaBuffer(extracted.media, extracted.type, options)
 }

@@ -132,6 +132,18 @@ const PLATFORM_TYPE_MAP: Record<string, number> = {
   IPAD: 8,
 }
 
+/**
+ * Converte o nome do navegador/plataforma para o ID numérico esperado no campo `companion_platform_id`
+ * do protocolo de pareamento por código de telefone do WhatsApp Web.
+ *
+ * @param browserName - Nome do navegador (ex: `'Chrome'`, `'Firefox'`, `'Edge'`, `'Safari'`).
+ * @returns String numérica do `DeviceProps.PlatformType` (padrão `'1'` para Chrome).
+ */
+export function getCompanionPlatformId(browserName: string): string {
+  const id = PLATFORM_TYPE_MAP[browserName.toUpperCase()] ?? PLATFORM_TYPE_MAP.CHROME!
+  return String(id)
+}
+
 const KEY_BUNDLE_TYPE = new Uint8Array([5])
 
 function encodeBigEndian(value: number, bytes = 4): Uint8Array {
@@ -154,7 +166,7 @@ function parseUserJid(jid: string): { user: string; device: number } {
   }
 }
 
-function encodeDeviceProps(browser: WABrowserDescription): Uint8Array {
+function encodeDeviceProps(browser: WABrowserDescription, requireFullSync = false): Uint8Array {
   const [os, browserName] = browser
   const platformType = PLATFORM_TYPE_MAP[browserName.toUpperCase()] ?? PLATFORM_TYPE_MAP.CHROME!
 
@@ -167,7 +179,7 @@ function encodeDeviceProps(browser: WABrowserDescription): Uint8Array {
   writer.uint32(10).string(os) // field 1: os
   writer.uint32(18).bytes(appVersionWriter.finish()) // field 2: version
   writer.uint32(24).uint32(platformType) // field 3: platformType
-  writer.uint32(32).bool(false) // field 4: requireFullSync
+  writer.uint32(32).bool(requireFullSync) // field 4: requireFullSync
   return writer.finish()
 }
 
@@ -213,7 +225,7 @@ export function buildClientPayload(config: SocketConfig = {}): Uint8Array {
   const payloadWriter = protobuf.Writer.create()
   const creds = config.auth?.creds
 
-  if (creds?.me?.id) {
+  if (creds?.me?.id && (creds.registered || !creds.pairingCode)) {
     const { user, device } = parseUserJid(creds.me.id)
     const numericUser = Number(user)
     if (Number.isSafeInteger(numericUser) && numericUser > 0) {
@@ -233,7 +245,7 @@ export function buildClientPayload(config: SocketConfig = {}): Uint8Array {
     pairingWriter.uint32(42).bytes(creds.signedPreKey.public) // field 5: eSkeyVal
     pairingWriter.uint32(50).bytes(creds.signedPreKey.signature) // field 6: eSkeySig
     pairingWriter.uint32(58).bytes(buildHash) // field 7: buildHash
-    pairingWriter.uint32(66).bytes(encodeDeviceProps(browser)) // field 8: deviceProps
+    pairingWriter.uint32(66).bytes(encodeDeviceProps(browser, Boolean(config.syncFullHistory))) // field 8: deviceProps
 
     payloadWriter.uint32(24).bool(false) // field 3: passive
     payloadWriter.uint32(154).bytes(pairingWriter.finish()) // field 19: devicePairingData
