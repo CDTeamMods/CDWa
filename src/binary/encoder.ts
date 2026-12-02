@@ -10,6 +10,17 @@ const KNOWN_JID_SERVERS = new Set([
   'c.us',
   'hosted',
   'hosted.lid',
+  'call',
+  'bot',
+])
+
+const JID_ATTR_KEYS = new Set([
+  'to',
+  'from',
+  'jid',
+  'participant',
+  'recipient',
+  'target',
 ])
 
 /**
@@ -92,6 +103,82 @@ export class BinaryEncoder {
     this.writeBytes(encoded)
   }
 
+  private writeJidPair(user: string, server: string): void {
+    this.writeByte(WABinaryConstants.JID_PAIR)
+    if (user.length > 0) {
+      this.writeString(user)
+    } else {
+      this.writeByte(WABinaryConstants.LIST_EMPTY)
+    }
+    this.writeString(server)
+  }
+
+  private isNibble(str: string): boolean {
+    if (str.length === 0 || str.length > WABinaryConstants.PACKED_MAX) {
+      return false
+    }
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i]!
+      if (!(ch >= '0' && ch <= '9') && ch !== '-' && ch !== '.') {
+        return false
+      }
+    }
+    return true
+  }
+
+  private isHex(str: string): boolean {
+    if (str.length === 0 || str.length > WABinaryConstants.PACKED_MAX) {
+      return false
+    }
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i]!
+      if (!(ch >= '0' && ch <= '9') && !(ch >= 'A' && ch <= 'F')) {
+        return false
+      }
+    }
+    return true
+  }
+
+  private packNibble(ch: string): number {
+    if (ch >= '0' && ch <= '9') return ch.charCodeAt(0) - 48
+    if (ch === '-') return 10
+    if (ch === '.') return 11
+    if (ch === '\0') return 15
+    throw new Error(`Invalid nibble char: "${ch}"`)
+  }
+
+  private packHex(ch: string): number {
+    if (ch >= '0' && ch <= '9') return ch.charCodeAt(0) - 48
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch.charCodeAt(0) - 65)
+    if (ch === '\0') return 15
+    throw new Error(`Invalid hex char: "${ch}"`)
+  }
+
+  private writePackedBytes(str: string, type: 'nibble' | 'hex'): void {
+    this.writeByte(type === 'nibble' ? WABinaryConstants.NIBBLE_8 : WABinaryConstants.HEX_8)
+    let roundedLength = Math.ceil(str.length / 2)
+    if (str.length % 2 !== 0) {
+      roundedLength |= 0x80
+    }
+    this.writeByte(roundedLength)
+
+    const half = Math.floor(str.length / 2)
+    for (let i = 0; i < half; i++) {
+      const c1 = str[2 * i]!
+      const c2 = str[2 * i + 1]!
+      const high = type === 'nibble' ? this.packNibble(c1) : this.packHex(c1)
+      const low = type === 'nibble' ? this.packNibble(c2) : this.packHex(c2)
+      this.writeByte((high << 4) | low)
+    }
+
+    if (str.length % 2 !== 0) {
+      const last = str[str.length - 1]!
+      const high = type === 'nibble' ? this.packNibble(last) : this.packHex(last)
+      const low = type === 'nibble' ? this.packNibble('\0') : this.packHex('\0')
+      this.writeByte((high << 4) | low)
+    }
+  }
+
   private writeString(str: string): void {
     if (str === '') {
       this.writeByte(WABinaryConstants.BINARY_8)
@@ -112,9 +199,19 @@ export class BinaryEncoder {
       return
     }
 
-    // Codifica JIDs no formato oficial JID_PAIR / AD_JID quando aplicável
+    if (this.isNibble(str)) {
+      this.writePackedBytes(str, 'nibble')
+      return
+    }
+
+    if (this.isHex(str)) {
+      this.writePackedBytes(str, 'hex')
+      return
+    }
+
+    // Codifica JIDs no formato oficial JID_PAIR / AD_JID (incluindo domínios sem usuário como "@g.us" e "@s.whatsapp.net")
     const atIndex = str.indexOf('@')
-    if (atIndex > 0 && atIndex === str.lastIndexOf('@')) {
+    if (atIndex >= 0 && atIndex === str.lastIndexOf('@')) {
       const userPart = str.slice(0, atIndex)
       const server = str.slice(atIndex + 1)
       if (KNOWN_JID_SERVERS.has(server)) {
@@ -145,13 +242,7 @@ export class BinaryEncoder {
           }
         }
 
-        this.writeByte(WABinaryConstants.JID_PAIR)
-        if (userPart) {
-          this.writeString(userPart)
-        } else {
-          this.writeByte(WABinaryConstants.LIST_EMPTY)
-        }
-        this.writeString(server)
+        this.writeJidPair(userPart, server)
         return
       }
     }
@@ -173,7 +264,12 @@ export class BinaryEncoder {
     // Escreve os Atributos (Pares chave=valor)
     for (const [key, value] of validAttrs) {
       this.writeString(key)
-      this.writeString(String(value))
+      const strValue = String(value)
+      if (JID_ATTR_KEYS.has(key) && KNOWN_JID_SERVERS.has(strValue)) {
+        this.writeJidPair('', strValue)
+      } else {
+        this.writeString(strValue)
+      }
     }
 
     // Escreve o Conteúdo (Nós filhos, string ou buffer)

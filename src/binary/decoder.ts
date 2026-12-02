@@ -86,7 +86,7 @@ export class BinaryDecoder {
     }
     if (value === 10) return '-'
     if (value === 11) return '.'
-    if (value === 15) return ''
+    if (value === 15) return '\0'
     throw new Error(`Invalid nibble value: ${value}`)
   }
 

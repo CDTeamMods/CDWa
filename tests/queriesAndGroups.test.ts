@@ -247,6 +247,70 @@ describe('WhatsAppClient Query & Group Methods', () => {
     await expect(sock.groupLeave('5511999999999@s.whatsapp.net')).rejects.toThrow('Invalid group JID')
   })
 
+  it('deve respeitar defaultQueryTimeoutMs configurável e timeoutMs opcional em groupFetchAllParticipating()', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth, defaultQueryTimeoutMs: 120 })
+
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation(() => {
+      // Sem resposta simulada -> deve disparar timeout configurado
+    })
+
+    await expect(sock.groupFetchAllParticipating()).rejects.toThrow(/timed out after 120ms/)
+    await expect(sock.groupFetchAllParticipating(50)).rejects.toThrow(/timed out after 50ms/)
+  })
+
+  it('deve aguardar stanza <success> e enviar passive/active IQ antes de emitir connection: open', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+    await sock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999:5@s.whatsapp.net' },
+    })
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+      queueMicrotask(() => {
+        if (node.attrs.xmlns === 'encrypt' && BinaryProtocol.getChildNode(node, 'count')) {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('count', { value: '30' }),
+            ])
+          )
+        } else if (node.attrs.xmlns === 'passive') {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' })
+          )
+        }
+      })
+    })
+
+    const updates: Array<{ connection?: string; isNewLogin?: boolean }> = []
+    const opened = new Promise<void>((resolve) => {
+      sock.on('connection.update', (u) => {
+        updates.push(u)
+        if (u.connection === 'open') resolve()
+      })
+    })
+
+    // handshake.complete NÃO deve emitir connection: 'open' prematuramente antes de <success>
+    sock.socket.emit('handshake.complete')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(updates).toEqual([])
+
+    // Quando o servidor envia <success>, o cliente verifica prekeys, envia passive/active e só então abre
+    sock.socket.emit('node', BinaryProtocol.createNode('success', { lid: '999888777@lid' }))
+    await opened
+
+    expect(sentNodes.some((n) => n.attrs.xmlns === 'passive' && Boolean(BinaryProtocol.getChildNode(n, 'active')))).toBe(true)
+    expect(updates).toEqual([{ connection: 'open', isNewLogin: false }])
+    expect(auth.creds.me?.lid).toBe('999888777@lid')
+  })
+
   it('deve enviar solicitação HISTORY_SYNC_ON_DEMAND válida em fetchMessageHistory()', async () => {
     const dir = await createTempDir()
     const auth = await useSecureAuthState(dir)

@@ -25,6 +25,11 @@ export * from './version.js'
 export const DEFAULT_WA_WS_URL = 'wss://web.whatsapp.com/ws/chat'
 
 /**
+ * Tempo limite padrão para consultas IQ em milissegundos (60 segundos, compatível com WhatsApp Web/Baileys).
+ */
+export const DEFAULT_QUERY_TIMEOUT_MS = 60000
+
+/**
  * Gerenciador da camada de transporte WebSocket com suporte nativo a Noise Handshake e WABinary framing.
  *
  * Responsável por abrir a conexão física, negociar chaves via protocolo Noise XX,
@@ -54,6 +59,7 @@ export class WhatsAppSocket extends EventEmitter {
       waWebSocketUrl: DEFAULT_WA_WS_URL,
       version: DEFAULT_WA_VERSION,
       connectTimeoutMs: 20000,
+      defaultQueryTimeoutMs: DEFAULT_QUERY_TIMEOUT_MS,
       keepAliveIntervalMs: 30000,
       ...config,
     }
@@ -300,11 +306,14 @@ export class WhatsAppSocket extends EventEmitter {
    * Envia uma stanza IQ e aguarda a resposta correspondente do servidor (identificada pelo mesmo `id`).
    *
    * @param node - Stanza `BinaryNode` (tipicamente `<iq>`) a ser enviada.
-   * @param timeoutMs - Tempo máximo de espera pela resposta em milissegundos (Padrão: 10000ms).
+   * @param timeoutMs - Tempo máximo de espera pela resposta em milissegundos (Padrão: `config.defaultQueryTimeoutMs ?? 60000ms`).
    * @returns A stanza `BinaryNode` de resposta retornada pelo servidor.
    * @throws {Error} Em caso de timeout, fechamento do socket ou resposta `<iq type="error">`.
    */
-  async query(node: BinaryNode, timeoutMs = 10000): Promise<BinaryNode> {
+  async query(node: BinaryNode, timeoutMs?: number): Promise<BinaryNode> {
+    const effectiveTimeoutMs =
+      timeoutMs ?? this.config.defaultQueryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS
+
     const id =
       node.attrs.id !== undefined && String(node.attrs.id).length > 0
         ? String(node.attrs.id)
@@ -317,7 +326,7 @@ export class WhatsAppSocket extends EventEmitter {
       let settled = false
 
       const cleanupListeners = () => {
-        clearTimeout(timer)
+        if (timer) clearTimeout(timer)
         this.off('node', onNode)
         this.off('connection.update', onConnectionUpdate)
       }
@@ -349,12 +358,15 @@ export class WhatsAppSocket extends EventEmitter {
         }
       }
 
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        cleanupListeners()
-        reject(new Error(`IQ query "${id}" timed out after ${timeoutMs}ms`))
-      }, timeoutMs)
+      const timer =
+        effectiveTimeoutMs > 0
+          ? setTimeout(() => {
+              if (settled) return
+              settled = true
+              cleanupListeners()
+              reject(new Error(`IQ query "${id}" timed out after ${effectiveTimeoutMs}ms`))
+            }, effectiveTimeoutMs)
+          : null
 
       this.on('node', onNode)
       this.on('connection.update', onConnectionUpdate)
@@ -386,7 +398,8 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Inicia o intervalo de keep-alive (WebSocket Ping) para manter a conexão aberta.
+   * Inicia o intervalo de keep-alive (IQ `<ping/>` no protocolo WhatsApp Web + WebSocket Ping)
+   * para manter a conexão aberta e evitar desconexão por inatividade.
    *
    * @internal
    */
@@ -394,9 +407,28 @@ export class WhatsAppSocket extends EventEmitter {
     this.stopKeepAlive()
     this.pingInterval = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.ping()
+        if (this.isHandshakeComplete && this.writeCipher) {
+          this.query(
+            BinaryProtocol.createNode(
+              'iq',
+              {
+                to: 's.whatsapp.net',
+                type: 'get',
+                xmlns: 'w:p',
+                id: `ping-${Date.now()}`,
+              },
+              [BinaryProtocol.createNode('ping')]
+            ),
+            10000
+          ).catch(() => {
+            // Falhas pontuais de ping não devem gerar unhandled rejection
+          })
+        } else {
+          this.ws.ping()
+        }
       }
     }, this.config.keepAliveIntervalMs)
+    this.pingInterval.unref?.()
   }
 
   /**

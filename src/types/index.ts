@@ -132,6 +132,8 @@ export interface SocketConfig {
   countryCode?: string
   /** Tempo limite de conexão em milissegundos (Padrão: 20000ms) */
   connectTimeoutMs?: number
+  /** Tempo limite padrão para consultas IQ (ex.: `groupFetchAllParticipating`, `onWhatsApp`) em milissegundos (Padrão: 60000ms) */
+  defaultQueryTimeoutMs?: number
   /** Intervalo entre pings de keep-alive em milissegundos (Padrão: 30000ms) */
   keepAliveIntervalMs?: number
   /** Imprimir QR Code no terminal automaticamente quando gerado */
