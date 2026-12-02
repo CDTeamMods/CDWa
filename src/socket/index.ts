@@ -133,7 +133,11 @@ export class WhatsAppSocket extends EventEmitter {
     })
 
     this.ws.on('message', (data: WebSocket.RawData) => {
-      const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
+      const buffer = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data)
       this.handleIncomingFrame(new Uint8Array(buffer))
     })
 

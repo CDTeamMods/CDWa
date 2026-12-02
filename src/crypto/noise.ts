@@ -76,9 +76,9 @@ function decodeServerHelloHandshake(payload: Uint8Array): {
   }
 
   const shReader = protobuf.Reader.create(serverHelloBytes)
-  let ephemeral = new Uint8Array(0)
-  let serverStatic = new Uint8Array(0)
-  let certPayload = new Uint8Array(0)
+  let ephemeral: Uint8Array = new Uint8Array(0)
+  let serverStatic: Uint8Array = new Uint8Array(0)
+  let certPayload: Uint8Array = new Uint8Array(0)
 
   while (shReader.pos < shReader.len) {
     const tag = shReader.uint32()

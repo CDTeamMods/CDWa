@@ -9,7 +9,13 @@ import {
   NOISE_PROTOCOL_NAME,
 } from '../src/crypto/index.js'
 import { BinaryProtocol } from '../src/binary/index.js'
-import makeWASocket, { initAuthCreds, type BinaryNode, type ConnectionUpdate } from '../src/index.js'
+import makeWASocket, {
+  initAuthCreds,
+  DisconnectError,
+  DisconnectReason,
+  type BinaryNode,
+  type ConnectionUpdate,
+} from '../src/index.js'
 
 /**
  * Simula o lado servidor do WhatsApp Web no protocolo Noise_XX_25519_AESGCM_SHA256
@@ -269,5 +275,52 @@ describe('Noise XX Handshake, WABinary v3 & QR pair-device regression', () => {
     )
 
     sock.disconnect()
+  })
+
+  it('deve desconectar com DisconnectError estruturado ao receber <failure> ou <stream:error>', () => {
+    const creds = initAuthCreds()
+    const sock = makeWASocket({
+      auth: {
+        creds,
+        keys: {
+          get: async () => ({}),
+          set: async () => {},
+        },
+      },
+      printQRInTerminal: false,
+    })
+
+    const updates: ConnectionUpdate[] = []
+    sock.on('connection.update', (update: ConnectionUpdate) => {
+      updates.push(update)
+    })
+
+    // 1. <failure reason="405" /> (versão rejeitada pelo servidor)
+    sock.socket.emit('node', BinaryProtocol.createNode('failure', { reason: '405' }))
+    const failUpdate = updates.pop()
+    expect(failUpdate?.connection).toBe('close')
+    expect(failUpdate?.lastDisconnect?.error).toBeInstanceOf(DisconnectError)
+    expect((failUpdate?.lastDisconnect?.error as DisconnectError).statusCode).toBe(405)
+
+    // 2. <stream:error code="515" /> (restart required pós-pareamento)
+    sock.socket.emit('node', BinaryProtocol.createNode('stream:error', { code: '515' }))
+    const restartUpdate = updates.pop()
+    expect(restartUpdate?.connection).toBe('close')
+    expect((restartUpdate?.lastDisconnect?.error as DisconnectError).statusCode).toBe(
+      DisconnectReason.restartRequired
+    )
+
+    // 3. <stream:error><conflict type="replaced" /></stream:error>
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('stream:error', {}, [
+        BinaryProtocol.createNode('conflict', { type: 'replaced' }),
+      ])
+    )
+    const conflictUpdate = updates.pop()
+    expect(conflictUpdate?.connection).toBe('close')
+    expect((conflictUpdate?.lastDisconnect?.error as DisconnectError).statusCode).toBe(
+      DisconnectReason.connectionReplaced
+    )
   })
 })

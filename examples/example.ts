@@ -1,31 +1,42 @@
-import makeWASocket, { useSecureAuthState } from '../src/index.js'
+import makeWASocket, { useSecureAuthState, fetchLatestWaWebVersion } from '../src/index.js'
 
 async function startBot() {
   // 1. Inicializa o estado de autenticação com armazenamento encriptado at-rest
   const auth = await useSecureAuthState('./auth_info', 'chave-mestra-ultra-segura-123')
 
-  // 2. Instancia o cliente moderno
+  // 2. Obtém a versão mais recente do WhatsApp Web (com fallback automático)
+  const { version } = await fetchLatestWaWebVersion()
+
+  // 3. Instancia o cliente moderno
   const sock = makeWASocket({
     auth,
+    version,
     printQRInTerminal: true,
   })
 
-  // 3. Monitora status da conexão e QR Code
+  sock.on('error', (err) => {
+    console.error('❌ Erro no cliente WhatsApp:', err.message)
+  })
+
+  // 4. Monitora status da conexão e QR Code
   sock.on('connection.update', (update) => {
-    const { connection, qr } = update
+    const { connection, qr, lastDisconnect } = update
 
     if (qr) {
       console.log('📌 QR Code gerado! Escaneie no WhatsApp:')
-      console.log(qr)
     }
 
     if (connection === 'open') {
       console.log('✅ Conexão estabelecida com sucesso!')
       enviarExemplos(sock)
     }
+
+    if (connection === 'close' && lastDisconnect?.error) {
+      console.log('🔌 Conexão encerrada:', lastDisconnect.error.message)
+    }
   })
 
-  // 4. Conecta ao WebSocket do WhatsApp
+  // 5. Conecta ao WebSocket do WhatsApp
   await sock.connect()
 }
 

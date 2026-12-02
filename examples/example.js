@@ -1,7 +1,6 @@
 // Exemplo de Envio de Todos os Tipos de Mensagens em JavaScript Puro (.js)
 // Execute com: node examples/example.js
-import makeWASocket, { useSecureAuthState } from '../dist/index.js'
-import fs from 'fs'
+import makeWASocket, { useSecureAuthState, fetchLatestWaWebVersion } from '../dist/index.js'
 
 async function startBot() {
   console.log('🤖 Iniciando bot em JavaScript puro (Node.js)...')
@@ -9,28 +8,39 @@ async function startBot() {
   // 1. Armazenamento seguro de credenciais com senha mestra
   const auth = await useSecureAuthState('./auth_info', 'minha-chave-secreta-js')
 
-  // 2. Criação do cliente
+  // 2. Obtém a versão mais recente do WhatsApp Web (com fallback automático)
+  const { version } = await fetchLatestWaWebVersion()
+
+  // 3. Criação do cliente
   const sock = makeWASocket({
     auth,
+    version,
     printQRInTerminal: true,
   })
 
-  // 3. Monitoramento da conexão
+  sock.on('error', (err) => {
+    console.error('❌ Erro no cliente WhatsApp:', err.message)
+  })
+
+  // 4. Monitoramento da conexão
   sock.on('connection.update', async (update) => {
-    const { connection, qr } = update
+    const { connection, qr, lastDisconnect } = update
 
     if (qr) {
       console.log('📌 QR Code gerado! Escaneie no WhatsApp:')
-      console.log(qr)
     }
 
     if (connection === 'open') {
       console.log('✅ Bot conectado com sucesso!')
       await testarEnvioDeMensagens(sock)
     }
+
+    if (connection === 'close' && lastDisconnect?.error) {
+      console.log('🔌 Conexão encerrada:', lastDisconnect.error.message)
+    }
   })
 
-  // 4. Conectar
+  // 5. Conectar
   await sock.connect()
 }
 

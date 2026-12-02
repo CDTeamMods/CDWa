@@ -462,6 +462,32 @@ export class WhatsAppClient extends EventEmitter {
   private handleIncomingNode(node: BinaryNode): void {
     this.emit('raw.node', node)
 
+    // Trata rejeição de autenticação (<failure reason="405|401|..."/>) e erros de stream (<stream:error code="515|408|..."/>)
+    if (node.tag === 'failure' || node.tag === 'stream:error') {
+      const rawCode = node.attrs.reason ?? node.attrs.code
+      let statusCode = rawCode !== undefined ? Number(rawCode) : Number.NaN
+      let reasonLabel: string | undefined
+
+      if (Array.isArray(node.content) && node.content.length > 0) {
+        const firstChild = node.content[0]
+        if (firstChild) {
+          reasonLabel = firstChild.attrs.type
+            ? `${firstChild.tag}:${firstChild.attrs.type}`
+            : firstChild.tag
+          if (Number.isNaN(statusCode) && firstChild.tag === 'conflict') {
+            statusCode = DisconnectReason.connectionReplaced
+          }
+        }
+      }
+
+      if (Number.isNaN(statusCode) || statusCode <= 0) {
+        statusCode = DisconnectReason.connectionClosed
+      }
+
+      this.socket.disconnect(new DisconnectError(statusCode, undefined, reasonLabel))
+      return
+    }
+
     // Trata stanza de pareamento (QR Code): o servidor WhatsApp envia `<iq type="set" xmlns="md"><pair-device><ref>...</ref></pair-device></iq>`
     if (node.tag === 'iq' && (node.attrs.type === 'set' || node.attrs.type === 'result')) {
       const pairDevice = BinaryProtocol.getChildNode(node, 'pair-device')

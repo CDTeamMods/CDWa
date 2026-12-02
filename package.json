@@ -57,7 +57,9 @@
     "test:watch": "vitest",
     "lint": "tsc --noEmit",
     "example": "tsx examples/example.ts",
+    "preexample:js": "npm run build",
     "example:js": "node examples/example.js",
+    "preexample:cjs": "npm run build",
     "example:cjs": "node examples/example.cjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm run build"
@@ -100,6 +102,7 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/ws": "^8.5.13",
+    "qrcode-terminal": "^0.12.0",
     "tsup": "^8.3.5",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",

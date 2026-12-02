@@ -1,9 +1,43 @@
-import { x25519 } from '@noble/curves/ed25519'
+import { ed25519, x25519 } from '@noble/curves/ed25519'
 import { hkdf } from '@noble/hashes/hkdf'
 import { sha256 } from '@noble/hashes/sha256'
 import { gcm } from '@noble/ciphers/aes'
-import { createCipheriv, createDecipheriv, pbkdf2, randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, createHash, pbkdf2, randomBytes } from 'crypto'
 import type { KeyPair } from '../types/index.js'
+
+const XEDDSA_HASH1_PREFIX = new Uint8Array(32).fill(0xff)
+XEDDSA_HASH1_PREFIX[0] = 0xfe
+
+function bytesToNumberLE(bytes: Uint8Array): bigint {
+  let result = 0n
+  for (let i = bytes.length - 1; i >= 0; i--) {
+    result = (result << 8n) | BigInt(bytes[i]!)
+  }
+  return result
+}
+
+function numberToBytesLE(num: bigint, length = 32): Uint8Array {
+  const out = new Uint8Array(length)
+  let remaining = num
+  for (let i = 0; i < length; i++) {
+    out[i] = Number(remaining & 0xffn)
+    remaining >>= 8n
+  }
+  return out
+}
+
+function modBigInt(a: bigint, m: bigint): bigint {
+  const r = a % m
+  return r >= 0n ? r : r + m
+}
+
+function sha512Chunks(...chunks: Uint8Array[]): Uint8Array {
+  const hash = createHash('sha512')
+  for (const chunk of chunks) {
+    hash.update(chunk)
+  }
+  return new Uint8Array(hash.digest())
+}
 
 /**
  * Alfabeto Base32 Crockford utilizado pelo WhatsApp Web para códigos de pareamento de 8 caracteres.
@@ -81,6 +115,96 @@ export class CryptoEngine {
    */
   static sharedKey(privateKey: Uint8Array, publicKey: Uint8Array): Uint8Array {
     return x25519.getSharedSecret(privateKey, publicKey)
+  }
+
+  /**
+   * Assina uma mensagem utilizando XEdDSA sobre Curve25519 (compatível com Signal / WhatsApp Multi-Device).
+   *
+   * Gera uma assinatura de 64 bytes verificável a partir da chave pública Montgomery X25519 correspondente,
+   * utilizada em `signedPreKey.signature` (`DevicePairingRegistrationData.eSkeySig`).
+   *
+   * @param privateKey - Chave privada Curve25519 (32 bytes).
+   * @param message - Mensagem a ser assinada (ex: chave pública prefixada com `0x05`).
+   * @returns Assinatura digital XEdDSA de 64 bytes.
+   */
+  static signCurve25519(privateKey: Uint8Array, message: Uint8Array): Uint8Array {
+    if (privateKey.length !== 32) {
+      throw new Error(`Invalid Curve25519 private key length: expected 32, got ${privateKey.length}`)
+    }
+
+    const L = ed25519.Point.Fn.ORDER
+    const clamped = new Uint8Array(privateKey)
+    clamped[0] = clamped[0]! & 248
+    clamped[31] = (clamped[31]! & 127) | 64
+
+    let a = modBigInt(bytesToNumberLE(clamped), L)
+    const A = new Uint8Array(ed25519.Point.BASE.multiply(a).toBytes())
+
+    // Garante bit de sinal 0 em A (compatível tanto com XEdDSA quanto com curve25519_verify do libsignal)
+    if ((A[31]! & 0x80) !== 0) {
+      a = modBigInt(L - a, L)
+      A[31] = A[31]! & 0x7f
+    }
+
+    const aBytes = numberToBytesLE(a, 32)
+    const z = new Uint8Array(randomBytes(64))
+    const rHash = sha512Chunks(XEDDSA_HASH1_PREFIX, aBytes, message, z)
+    let r = modBigInt(bytesToNumberLE(rHash), L)
+    if (r === 0n) {
+      r = 1n
+    }
+
+    const R = new Uint8Array(ed25519.Point.BASE.multiply(r).toBytes())
+    const hHash = sha512Chunks(R, A, message)
+    const h = modBigInt(bytesToNumberLE(hHash), L)
+    const s = modBigInt(r + h * a, L)
+    const S = numberToBytesLE(s, 32)
+
+    const signature = new Uint8Array(64)
+    signature.set(R, 0)
+    signature.set(S, 32)
+    return signature
+  }
+
+  /**
+   * Verifica uma assinatura XEdDSA / Signal Curve25519 de 64 bytes usando a chave pública Montgomery X25519.
+   *
+   * @param publicKey - Chave pública Curve25519 (32 bytes, ou 33 bytes prefixada com `0x05`).
+   * @param message - Mensagem originalmente assinada.
+   * @param signature - Assinatura de 64 bytes a verificar.
+   * @returns `true` se a assinatura for válida, caso contrário `false`.
+   */
+  static verifyCurve25519(
+    publicKey: Uint8Array,
+    message: Uint8Array,
+    signature: Uint8Array
+  ): boolean {
+    if (signature.length !== 64) return false
+
+    const rawPub =
+      publicKey.length === 33 && publicKey[0] === 0x05 ? publicKey.subarray(1) : publicKey
+    if (rawPub.length !== 32) return false
+
+    try {
+      const Fp = ed25519.Point.Fp
+      const uBytes = new Uint8Array(rawPub)
+      uBytes[31] = uBytes[31]! & 0x7f
+      const u = bytesToNumberLE(uBytes)
+      const denom = Fp.add(u, 1n)
+      if (denom === 0n) return false
+
+      const y = Fp.mul(Fp.sub(u, 1n), Fp.inv(denom))
+      const edPub = numberToBytesLE(y, 32)
+      const signBit = signature[63]! & 0x80
+      edPub[31] = (edPub[31]! & 0x7f) | signBit
+
+      const cleanSig = new Uint8Array(signature)
+      cleanSig[63] = cleanSig[63]! & 0x7f
+
+      return ed25519.verify(cleanSig, message, edPub)
+    } catch {
+      return false
+    }
   }
 
   /**

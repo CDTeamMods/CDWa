@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { CryptoEngine } from '../src/crypto/index.js'
+import { initAuthCreds } from '../src/auth/index.js'
 
 describe('CryptoEngine', () => {
   it('deve gerar par de chaves Curve25519 válido', () => {
@@ -40,5 +41,38 @@ describe('CryptoEngine', () => {
 
     const decrypted = CryptoEngine.decryptAtRest(bundle, passphrase)
     expect(new TextDecoder().decode(decrypted)).toBe(new TextDecoder().decode(originalSecret))
+  })
+
+  it('deve assinar e verificar assinaturas XEdDSA Curve25519 de 64 bytes (compatível com Signal/WhatsApp)', () => {
+    const keyPair = CryptoEngine.generateKeyPair()
+    const otherKeyPair = CryptoEngine.generateKeyPair()
+    const message = new Uint8Array([0x05, ...otherKeyPair.public])
+
+    const signature = CryptoEngine.signCurve25519(keyPair.private, message)
+    expect(signature).toHaveLength(64)
+    expect(CryptoEngine.verifyCurve25519(keyPair.public, message, signature)).toBe(true)
+
+    // Deve aceitar chave pública prefixada com 0x05 (33 bytes)
+    const prefixedPub = new Uint8Array([0x05, ...keyPair.public])
+    expect(CryptoEngine.verifyCurve25519(prefixedPub, message, signature)).toBe(true)
+
+    // Deve rejeitar mensagem adulterada ou chave incorreta
+    const tampered = new Uint8Array(message)
+    tampered[5] = tampered[5]! ^ 0xff
+    expect(CryptoEngine.verifyCurve25519(keyPair.public, tampered, signature)).toBe(false)
+    expect(CryptoEngine.verifyCurve25519(otherKeyPair.public, message, signature)).toBe(false)
+  })
+
+  it('deve gerar assinatura XEdDSA válida de 64 bytes para signedPreKey em initAuthCreds()', () => {
+    const creds = initAuthCreds()
+    const prefixedSignedPreKey = new Uint8Array([0x05, ...creds.signedPreKey.public])
+    expect(creds.signedPreKey.signature).toHaveLength(64)
+    expect(
+      CryptoEngine.verifyCurve25519(
+        creds.signedIdentityKey.public,
+        prefixedSignedPreKey,
+        creds.signedPreKey.signature
+      )
+    ).toBe(true)
   })
 })

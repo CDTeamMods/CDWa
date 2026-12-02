@@ -122,9 +122,15 @@ export function initAuthCreds(): AuthenticationCreds {
   const pairingEphemeral = CryptoEngine.generateKeyPair()
   const signedPreKey = CryptoEngine.generateKeyPair()
 
-  // Assinatura da pré-chave com a chave de identidade
-  // No WhatsApp, isso garante autenticidade contra MITM no protocolo Signal
-  const signedSignature = CryptoEngine.sharedKey(identityKeyPair.private, signedPreKey.public)
+  // Assinatura XEdDSA (64 bytes) da pré-chave prefixada (0x05 || pub) com a chave de identidade
+  // Exigida pelo WhatsApp Multi-Device em DevicePairingRegistrationData.eSkeySig
+  const prefixedSignedPreKey = new Uint8Array(33)
+  prefixedSignedPreKey[0] = 0x05
+  prefixedSignedPreKey.set(signedPreKey.public, 1)
+  const signedSignature = CryptoEngine.signCurve25519(
+    identityKeyPair.private,
+    prefixedSignedPreKey
+  )
 
   return {
     noiseKey,
