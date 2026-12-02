@@ -3,6 +3,7 @@ import { promises as fs } from 'fs'
 import os from 'os'
 import path from 'path'
 import { deflateSync } from 'zlib'
+import protobuf from 'protobufjs'
 import makeWASocket, {
   useSecureAuthState,
   BinaryProtocol,
@@ -11,6 +12,7 @@ import makeWASocket, {
   ProtocolMessageType,
   WAMessageStatus,
   buildClientPayload,
+  decodeHistorySync,
   encodeHistorySync,
   encodeWAMessage,
   padRandomMax16,
@@ -172,6 +174,90 @@ describe('WhatsAppClient Synchronization Events', () => {
     expect(downloadedEvent?.chats).toHaveLength(1)
     expect(downloadedEvent?.messages[0]!.key.id).toBe('HIST-1')
     expect(historyEvents).toHaveLength(2)
+  })
+
+  it('deve decodificar HistorySync real do WhatsApp com disappearingMode (17), wallpaper (26), clearMedia (25), messageHistoryBundle (70) e PhoneNumberToLIDMapping oficial', () => {
+    // Constrói um payload binário idêntico ao WAProto.proto oficial enviado pelos servidores da Meta
+    // 1. DisappearingMode submessage (Conversation field 17, wire type 2)
+    const disappearingModeBytes = protobuf.Writer.create()
+      .uint32(8).uint32(1)
+      .uint32(16).uint32(2)
+      .uint32(26).string('5511999999999@s.whatsapp.net')
+      .finish()
+
+    // 2. WallpaperSettings submessage (Conversation field 26, wire type 2)
+    const wallpaperBytes = protobuf.Writer.create()
+      .uint32(10).string('wallpaper.jpg')
+      .uint32(16).uint32(80)
+      .finish()
+
+    // 3. Message com field 70 (MessageHistoryBundle com string bsid no field 1) + field 58 (editedMessage)
+    const historyBundleBytes = protobuf.Writer.create()
+      .uint32(10).string('bundle-secret-id-not-a-protobuf-message')
+      .finish()
+    const editedInner = encodeWAMessage({ conversation: 'Editada real' })
+    const editedFutureProof = protobuf.Writer.create().uint32(10).bytes(editedInner).finish()
+    const waMsgBytes = protobuf.Writer.create()
+      .uint32((58 << 3) | 2).bytes(editedFutureProof)
+      .uint32((70 << 3) | 2).bytes(historyBundleBytes)
+      .finish()
+
+    // 4. WebMessageInfo com field 25 (bool clearMedia = true, wire type 0) e field 26 (messageStubParameters)
+    const msgKeyBytes = protobuf.Writer.create()
+      .uint32(10).string('5511999999999@s.whatsapp.net')
+      .uint32(16).bool(false)
+      .uint32(26).string('REAL-HIST-MSG-1')
+      .finish()
+    const webMsgInfoBytes = protobuf.Writer.create()
+      .uint32(10).bytes(msgKeyBytes)
+      .uint32(18).bytes(waMsgBytes)
+      .uint32(24).uint64(1733008000)
+      .uint32((25 << 3) | 0).bool(true) // clearMedia = true (varint!)
+      .uint32((26 << 3) | 2).string('param-1') // messageStubParameters
+      .finish()
+    const histSyncMsgBytes = protobuf.Writer.create().uint32(10).bytes(webMsgInfoBytes).finish()
+
+    // 5. Conversation oficial
+    const convBytes = protobuf.Writer.create()
+      .uint32(10).string('5511999999999@s.whatsapp.net') // 1: id
+      .uint32(18).bytes(histSyncMsgBytes) // 2: messages
+      .uint32((6 << 3) | 0).uint32(4) // 6: unreadCount
+      .uint32((12 << 3) | 0).uint64(1733008000) // 12: conversationTimestamp
+      .uint32((13 << 3) | 2).string('Grupo Oficial') // 13: name
+      .uint32((16 << 3) | 0).bool(true) // 16: archived
+      .uint32((17 << 3) | 2).bytes(disappearingModeBytes) // 17: disappearingMode (submessage!)
+      .uint32((26 << 3) | 2).bytes(wallpaperBytes) // 26: wallpaper (submessage!)
+      .uint32((39 << 3) | 2).string('5511999999999@s.whatsapp.net') // 39: pnJid
+      .uint32((42 << 3) | 2).string('555666777@lid') // 42: lidJid
+      .finish()
+
+    // 6. PhoneNumberToLIDMapping oficial: 1 = pnJid, 2 = lidJid
+    const lidMapBytes = protobuf.Writer.create()
+      .uint32(10).string('5511999999999@s.whatsapp.net')
+      .uint32(18).string('555666777@lid')
+      .finish()
+
+    const realHistorySyncBytes = protobuf.Writer.create()
+      .uint32(8).int32(HistorySyncType.INITIAL_BOOTSTRAP)
+      .uint32(18).bytes(convBytes)
+      .uint32((15 << 3) | 2).bytes(lidMapBytes)
+      .finish()
+
+    const decoded = decodeHistorySync(realHistorySyncBytes)
+    expect(decoded.conversations).toHaveLength(1)
+    const conv = decoded.conversations[0]!
+    expect(conv.id).toBe('5511999999999@s.whatsapp.net')
+    expect(conv.name).toBe('Grupo Oficial')
+    expect(conv.unreadCount).toBe(4)
+    expect(conv.archived).toBe(true)
+    expect(conv.pnJid).toBe('5511999999999@s.whatsapp.net')
+    expect(conv.lidJid).toBe('555666777@lid')
+    expect(conv.messages).toHaveLength(1)
+    expect(conv.messages[0]!.messageStubParameters).toEqual(['param-1'])
+    expect(conv.messages[0]!.message?.editedMessage?.message?.conversation).toBe('Editada real')
+    expect(decoded.phoneNumberToLidMappings).toEqual([
+      { pnJid: '5511999999999@s.whatsapp.net', lidJid: '555666777@lid' },
+    ])
   })
 
   it('deve emitir messages.update (edições e recibos de entrega/leitura) e messages.delete (revogação e clear chat)', async () => {

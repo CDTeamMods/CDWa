@@ -347,23 +347,13 @@ function decodeMessageKey(bytes: Uint8Array): Partial<WAMessageKey> {
   const key: Partial<WAMessageKey> = {}
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        key.remoteJid = reader.string()
-        break
-      case 2:
-        key.fromMe = reader.bool()
-        break
-      case 3:
-        key.id = reader.string()
-        break
-      case 4:
-        key.participant = reader.string()
-        break
-      default:
-        reader.skipType(tag & 7)
-        break
-    }
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) key.remoteJid = reader.string()
+    else if (field === 2 && wire === 0) key.fromMe = reader.bool()
+    else if (field === 3 && wire === 2) key.id = reader.string()
+    else if (field === 4 && wire === 2) key.participant = reader.string()
+    else reader.skipType(wire)
   }
   return key
 }
@@ -382,26 +372,17 @@ function decodeContextInfo(bytes: Uint8Array): WAContextInfo {
   const ctx: WAContextInfo = {}
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        ctx.stanzaId = reader.string()
-        break
-      case 2:
-        ctx.participant = reader.string()
-        break
-      case 3:
-        ctx.quotedMessage = decodeWAMessage(reader.bytes())
-        break
-      case 4:
-        ctx.remoteJid = reader.string()
-        break
-      case 15:
-        if (!ctx.mentionedJid) ctx.mentionedJid = []
-        ctx.mentionedJid.push(reader.string())
-        break
-      default:
-        reader.skipType(tag & 7)
-        break
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) ctx.stanzaId = reader.string()
+    else if (field === 2 && wire === 2) ctx.participant = reader.string()
+    else if (field === 3 && wire === 2) ctx.quotedMessage = decodeWAMessage(reader.bytes())
+    else if (field === 4 && wire === 2) ctx.remoteJid = reader.string()
+    else if (field === 15 && wire === 2) {
+      if (!ctx.mentionedJid) ctx.mentionedJid = []
+      ctx.mentionedJid.push(reader.string())
+    } else {
+      reader.skipType(wire)
     }
   }
   return ctx
@@ -426,10 +407,11 @@ function decodeFutureProofMessage(bytes: Uint8Array): WAFutureProofMessage {
   const out: WAFutureProofMessage = {}
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    if (tag >>> 3 === 1) {
+    const wire = tag & 7
+    if (tag >>> 3 === 1 && wire === 2) {
       out.message = decodeWAMessage(reader.bytes())
     } else {
-      reader.skipType(tag & 7)
+      reader.skipType(wire)
     }
   }
   return out
@@ -448,20 +430,12 @@ function decodeContactMessage(bytes: Uint8Array): WAContactMessage {
   const msg: WAContactMessage = {}
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        msg.displayName = reader.string()
-        break
-      case 16:
-        msg.vcard = reader.string()
-        break
-      case 17:
-        msg.contextInfo = decodeContextInfo(reader.bytes())
-        break
-      default:
-        reader.skipType(tag & 7)
-        break
-    }
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.displayName = reader.string()
+    else if (field === 16 && wire === 2) msg.vcard = reader.string()
+    else if (field === 17 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else reader.skipType(wire)
   }
   return msg
 }
@@ -479,59 +453,25 @@ function decodeVideoMessage(bytes: Uint8Array): WAVideoMessage {
   const msg: WAVideoMessage = {}
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        msg.url = reader.string()
-        break
-      case 2:
-        msg.mimetype = reader.string()
-        break
-      case 3:
-        msg.fileSha256 = new Uint8Array(reader.bytes())
-        break
-      case 4:
-        msg.fileLength = readUint64AsNumber(reader)
-        break
-      case 5:
-        msg.seconds = reader.uint32()
-        break
-      case 6:
-        msg.mediaKey = new Uint8Array(reader.bytes())
-        break
-      case 7:
-        msg.caption = reader.string()
-        break
-      case 8:
-        msg.gifPlayback = reader.bool()
-        break
-      case 9:
-        msg.height = reader.uint32()
-        break
-      case 10:
-        msg.width = reader.uint32()
-        break
-      case 11:
-        msg.fileEncSha256 = new Uint8Array(reader.bytes())
-        break
-      case 13:
-        msg.directPath = reader.string()
-        break
-      case 14:
-        msg.mediaKeyTimestamp = readInt64AsNumber(reader)
-        break
-      case 16:
-        msg.jpegThumbnail = new Uint8Array(reader.bytes())
-        break
-      case 17:
-        msg.contextInfo = decodeContextInfo(reader.bytes())
-        break
-      case 20:
-        msg.viewOnce = reader.bool()
-        break
-      default:
-        reader.skipType(tag & 7)
-        break
-    }
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.url = reader.string()
+    else if (field === 2 && wire === 2) msg.mimetype = reader.string()
+    else if (field === 3 && wire === 2) msg.fileSha256 = new Uint8Array(reader.bytes())
+    else if (field === 4 && wire === 0) msg.fileLength = readUint64AsNumber(reader)
+    else if (field === 5 && wire === 0) msg.seconds = reader.uint32()
+    else if (field === 6 && wire === 2) msg.mediaKey = new Uint8Array(reader.bytes())
+    else if (field === 7 && wire === 2) msg.caption = reader.string()
+    else if (field === 8 && wire === 0) msg.gifPlayback = reader.bool()
+    else if (field === 9 && wire === 0) msg.height = reader.uint32()
+    else if (field === 10 && wire === 0) msg.width = reader.uint32()
+    else if (field === 11 && wire === 2) msg.fileEncSha256 = new Uint8Array(reader.bytes())
+    else if (field === 13 && wire === 2) msg.directPath = reader.string()
+    else if (field === 14 && wire === 0) msg.mediaKeyTimestamp = readInt64AsNumber(reader)
+    else if (field === 16 && wire === 2) msg.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 17 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 20 && wire === 0) msg.viewOnce = reader.bool()
+    else reader.skipType(wire)
   }
   return msg
 }
@@ -566,7 +506,15 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
 
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
+    const field = tag >>> 3
+    const wire = tag & 7
+
+    if (wire !== 2) {
+      reader.skipType(wire)
+      continue
+    }
+
+    switch (field) {
       case 1:
         msg.conversation = reader.string()
         break
@@ -576,9 +524,11 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const skdm: WASenderKeyDistributionMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          if (st >>> 3 === 1) skdm.groupId = sub.string()
-          else if (st >>> 3 === 2) skdm.axolotlSenderKeyDistributionMessage = new Uint8Array(sub.bytes())
-          else sub.skipType(st & 7)
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) skdm.groupId = sub.string()
+          else if (sf === 2 && sw === 2) skdm.axolotlSenderKeyDistributionMessage = new Uint8Array(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.senderKeyDistributionMessage = skdm
         break
@@ -589,23 +539,23 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const img: WAImageMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: img.url = sub.string(); break
-            case 2: img.mimetype = sub.string(); break
-            case 3: img.caption = sub.string(); break
-            case 4: img.fileSha256 = new Uint8Array(sub.bytes()); break
-            case 5: img.fileLength = readUint64AsNumber(sub); break
-            case 6: img.height = sub.uint32(); break
-            case 7: img.width = sub.uint32(); break
-            case 8: img.mediaKey = new Uint8Array(sub.bytes()); break
-            case 9: img.fileEncSha256 = new Uint8Array(sub.bytes()); break
-            case 11: img.directPath = sub.string(); break
-            case 12: img.mediaKeyTimestamp = readInt64AsNumber(sub); break
-            case 16: img.jpegThumbnail = new Uint8Array(sub.bytes()); break
-            case 17: img.contextInfo = decodeContextInfo(sub.bytes()); break
-            case 25: img.viewOnce = sub.bool(); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) img.url = sub.string()
+          else if (sf === 2 && sw === 2) img.mimetype = sub.string()
+          else if (sf === 3 && sw === 2) img.caption = sub.string()
+          else if (sf === 4 && sw === 2) img.fileSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 5 && sw === 0) img.fileLength = readUint64AsNumber(sub)
+          else if (sf === 6 && sw === 0) img.height = sub.uint32()
+          else if (sf === 7 && sw === 0) img.width = sub.uint32()
+          else if (sf === 8 && sw === 2) img.mediaKey = new Uint8Array(sub.bytes())
+          else if (sf === 9 && sw === 2) img.fileEncSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 11 && sw === 2) img.directPath = sub.string()
+          else if (sf === 12 && sw === 0) img.mediaKeyTimestamp = readInt64AsNumber(sub)
+          else if (sf === 16 && sw === 2) img.jpegThumbnail = new Uint8Array(sub.bytes())
+          else if (sf === 17 && sw === 2) img.contextInfo = decodeContextInfo(sub.bytes())
+          else if (sf === 25 && sw === 0) img.viewOnce = sub.bool()
+          else sub.skipType(sw)
         }
         msg.imageMessage = img
         break
@@ -620,16 +570,16 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const loc: WALocationMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: loc.degreesLatitude = sub.double(); break
-            case 2: loc.degreesLongitude = sub.double(); break
-            case 3: loc.name = sub.string(); break
-            case 4: loc.address = sub.string(); break
-            case 5: loc.url = sub.string(); break
-            case 16: loc.jpegThumbnail = new Uint8Array(sub.bytes()); break
-            case 17: loc.contextInfo = decodeContextInfo(sub.bytes()); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 1) loc.degreesLatitude = sub.double()
+          else if (sf === 2 && sw === 1) loc.degreesLongitude = sub.double()
+          else if (sf === 3 && sw === 2) loc.name = sub.string()
+          else if (sf === 4 && sw === 2) loc.address = sub.string()
+          else if (sf === 5 && sw === 2) loc.url = sub.string()
+          else if (sf === 16 && sw === 2) loc.jpegThumbnail = new Uint8Array(sub.bytes())
+          else if (sf === 17 && sw === 2) loc.contextInfo = decodeContextInfo(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.locationMessage = loc
         break
@@ -640,16 +590,16 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const ext: WAExtendedTextMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: ext.text = sub.string(); break
-            case 2: ext.matchedText = sub.string(); break
-            case 4: ext.canonicalUrl = sub.string(); break
-            case 5: ext.description = sub.string(); break
-            case 6: ext.title = sub.string(); break
-            case 16: ext.jpegThumbnail = new Uint8Array(sub.bytes()); break
-            case 17: ext.contextInfo = decodeContextInfo(sub.bytes()); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) ext.text = sub.string()
+          else if (sf === 2 && sw === 2) ext.matchedText = sub.string()
+          else if (sf === 4 && sw === 2) ext.canonicalUrl = sub.string()
+          else if (sf === 5 && sw === 2) ext.description = sub.string()
+          else if (sf === 6 && sw === 2) ext.title = sub.string()
+          else if (sf === 16 && sw === 2) ext.jpegThumbnail = new Uint8Array(sub.bytes())
+          else if (sf === 17 && sw === 2) ext.contextInfo = decodeContextInfo(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.extendedTextMessage = ext
         break
@@ -660,23 +610,23 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const doc: WADocumentMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: doc.url = sub.string(); break
-            case 2: doc.mimetype = sub.string(); break
-            case 3: doc.title = sub.string(); break
-            case 4: doc.fileSha256 = new Uint8Array(sub.bytes()); break
-            case 5: doc.fileLength = readUint64AsNumber(sub); break
-            case 6: doc.pageCount = sub.uint32(); break
-            case 7: doc.mediaKey = new Uint8Array(sub.bytes()); break
-            case 8: doc.fileName = sub.string(); break
-            case 9: doc.fileEncSha256 = new Uint8Array(sub.bytes()); break
-            case 10: doc.directPath = sub.string(); break
-            case 11: doc.mediaKeyTimestamp = readInt64AsNumber(sub); break
-            case 16: doc.jpegThumbnail = new Uint8Array(sub.bytes()); break
-            case 17: doc.contextInfo = decodeContextInfo(sub.bytes()); break
-            case 20: doc.caption = sub.string(); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) doc.url = sub.string()
+          else if (sf === 2 && sw === 2) doc.mimetype = sub.string()
+          else if (sf === 3 && sw === 2) doc.title = sub.string()
+          else if (sf === 4 && sw === 2) doc.fileSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 5 && sw === 0) doc.fileLength = readUint64AsNumber(sub)
+          else if (sf === 6 && sw === 0) doc.pageCount = sub.uint32()
+          else if (sf === 7 && sw === 2) doc.mediaKey = new Uint8Array(sub.bytes())
+          else if (sf === 8 && sw === 2) doc.fileName = sub.string()
+          else if (sf === 9 && sw === 2) doc.fileEncSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 10 && sw === 2) doc.directPath = sub.string()
+          else if (sf === 11 && sw === 0) doc.mediaKeyTimestamp = readInt64AsNumber(sub)
+          else if (sf === 16 && sw === 2) doc.jpegThumbnail = new Uint8Array(sub.bytes())
+          else if (sf === 17 && sw === 2) doc.contextInfo = decodeContextInfo(sub.bytes())
+          else if (sf === 20 && sw === 2) doc.caption = sub.string()
+          else sub.skipType(sw)
         }
         msg.documentMessage = doc
         break
@@ -687,21 +637,21 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const aud: WAAudioMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: aud.url = sub.string(); break
-            case 2: aud.mimetype = sub.string(); break
-            case 3: aud.fileSha256 = new Uint8Array(sub.bytes()); break
-            case 4: aud.fileLength = readUint64AsNumber(sub); break
-            case 5: aud.seconds = sub.uint32(); break
-            case 6: aud.ptt = sub.bool(); break
-            case 7: aud.mediaKey = new Uint8Array(sub.bytes()); break
-            case 8: aud.fileEncSha256 = new Uint8Array(sub.bytes()); break
-            case 9: aud.directPath = sub.string(); break
-            case 10: aud.mediaKeyTimestamp = readInt64AsNumber(sub); break
-            case 17: aud.contextInfo = decodeContextInfo(sub.bytes()); break
-            case 19: aud.waveform = new Uint8Array(sub.bytes()); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) aud.url = sub.string()
+          else if (sf === 2 && sw === 2) aud.mimetype = sub.string()
+          else if (sf === 3 && sw === 2) aud.fileSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 4 && sw === 0) aud.fileLength = readUint64AsNumber(sub)
+          else if (sf === 5 && sw === 0) aud.seconds = sub.uint32()
+          else if (sf === 6 && sw === 0) aud.ptt = sub.bool()
+          else if (sf === 7 && sw === 2) aud.mediaKey = new Uint8Array(sub.bytes())
+          else if (sf === 8 && sw === 2) aud.fileEncSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 9 && sw === 2) aud.directPath = sub.string()
+          else if (sf === 10 && sw === 0) aud.mediaKeyTimestamp = readInt64AsNumber(sub)
+          else if (sf === 17 && sw === 2) aud.contextInfo = decodeContextInfo(sub.bytes())
+          else if (sf === 19 && sw === 2) aud.waveform = new Uint8Array(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.audioMessage = aud
         break
@@ -716,65 +666,69 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const protoMsg: WAProtocolMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: protoMsg.key = decodeMessageKey(sub.bytes()); break
-            case 2: protoMsg.type = sub.int32(); break
-            case 6: {
-              const hsReader = protobuf.Reader.create(sub.bytes())
-              const notif: WAHistorySyncNotification = {}
-              while (hsReader.pos < hsReader.len) {
-                const ht = hsReader.uint32()
-                switch (ht >>> 3) {
-                  case 1: notif.fileSha256 = new Uint8Array(hsReader.bytes()); break
-                  case 2: notif.fileLength = readUint64AsNumber(hsReader); break
-                  case 3: notif.mediaKey = new Uint8Array(hsReader.bytes()); break
-                  case 4: notif.fileEncSha256 = new Uint8Array(hsReader.bytes()); break
-                  case 5: notif.directPath = hsReader.string(); break
-                  case 6: notif.syncType = hsReader.int32(); break
-                  case 7: notif.chunkOrder = hsReader.uint32(); break
-                  case 8: notif.originalMessageId = hsReader.string(); break
-                  case 9: notif.progress = hsReader.uint32(); break
-                  case 10: notif.oldestMsgInChunkTimestampSec = readInt64AsNumber(hsReader); break
-                  case 11: notif.initialHistBootstrapInlinePayload = new Uint8Array(hsReader.bytes()); break
-                  case 12: notif.peerDataOperationRequestId = hsReader.string(); break
-                  default: hsReader.skipType(ht & 7); break
-                }
-              }
-              protoMsg.historySyncNotification = notif
-              break
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) {
+            protoMsg.key = decodeMessageKey(sub.bytes())
+          } else if (sf === 2 && sw === 0) {
+            protoMsg.type = sub.int32()
+          } else if (sf === 6 && sw === 2) {
+            const hsReader = protobuf.Reader.create(sub.bytes())
+            const notif: WAHistorySyncNotification = {}
+            while (hsReader.pos < hsReader.len) {
+              const ht = hsReader.uint32()
+              const hf = ht >>> 3
+              const hw = ht & 7
+              if (hf === 1 && hw === 2) notif.fileSha256 = new Uint8Array(hsReader.bytes())
+              else if (hf === 2 && hw === 0) notif.fileLength = readUint64AsNumber(hsReader)
+              else if (hf === 3 && hw === 2) notif.mediaKey = new Uint8Array(hsReader.bytes())
+              else if (hf === 4 && hw === 2) notif.fileEncSha256 = new Uint8Array(hsReader.bytes())
+              else if (hf === 5 && hw === 2) notif.directPath = hsReader.string()
+              else if (hf === 6 && hw === 0) notif.syncType = hsReader.int32()
+              else if (hf === 7 && hw === 0) notif.chunkOrder = hsReader.uint32()
+              else if (hf === 8 && hw === 2) notif.originalMessageId = hsReader.string()
+              else if (hf === 9 && hw === 0) notif.progress = hsReader.uint32()
+              else if (hf === 10 && hw === 0) notif.oldestMsgInChunkTimestampSec = readInt64AsNumber(hsReader)
+              else if (hf === 11 && hw === 2) notif.initialHistBootstrapInlinePayload = new Uint8Array(hsReader.bytes())
+              else if (hf === 12 && hw === 2) notif.peerDataOperationRequestId = hsReader.string()
+              else hsReader.skipType(hw)
             }
-            case 14: protoMsg.editedMessage = decodeWAMessage(sub.bytes()); break
-            case 15: protoMsg.timestampMs = readInt64AsNumber(sub); break
-            case 16: {
-              const reqReader = protobuf.Reader.create(sub.bytes())
-              const pdo: WAPeerDataOperationRequestMessage = {}
-              while (reqReader.pos < reqReader.len) {
-                const rt = reqReader.uint32()
-                if (rt >>> 3 === 1) {
-                  pdo.peerDataOperationRequestType = reqReader.int32()
-                } else if (rt >>> 3 === 4) {
-                  const hsReader = protobuf.Reader.create(reqReader.bytes())
-                  const hs: WAHistorySyncOnDemandRequest = {}
-                  while (hsReader.pos < hsReader.len) {
-                    const ht = hsReader.uint32()
-                    switch (ht >>> 3) {
-                      case 1: hs.chatJid = hsReader.string(); break
-                      case 2: hs.oldestMsgId = hsReader.string(); break
-                      case 3: hs.oldestMsgFromMe = hsReader.bool(); break
-                      case 4: hs.onDemandMsgCount = hsReader.int32(); break
-                      case 5: hs.oldestMsgTimestampMs = readInt64AsNumber(hsReader); break
-                      default: hsReader.skipType(ht & 7); break
-                    }
-                  }
-                  pdo.historySyncOnDemandRequest = hs
-                } else {
-                  reqReader.skipType(rt & 7)
+            protoMsg.historySyncNotification = notif
+          } else if (sf === 14 && sw === 2) {
+            protoMsg.editedMessage = decodeWAMessage(sub.bytes())
+          } else if (sf === 15 && sw === 0) {
+            protoMsg.timestampMs = readInt64AsNumber(sub)
+          } else if (sf === 16 && sw === 2) {
+            const reqReader = protobuf.Reader.create(sub.bytes())
+            const pdo: WAPeerDataOperationRequestMessage = {}
+            while (reqReader.pos < reqReader.len) {
+              const rt = reqReader.uint32()
+              const rf = rt >>> 3
+              const rw = rt & 7
+              if (rf === 1 && rw === 0) {
+                pdo.peerDataOperationRequestType = reqReader.int32()
+              } else if (rf === 4 && rw === 2) {
+                const hsReader = protobuf.Reader.create(reqReader.bytes())
+                const hs: WAHistorySyncOnDemandRequest = {}
+                while (hsReader.pos < hsReader.len) {
+                  const ht = hsReader.uint32()
+                  const hf = ht >>> 3
+                  const hw = ht & 7
+                  if (hf === 1 && hw === 2) hs.chatJid = hsReader.string()
+                  else if (hf === 2 && hw === 2) hs.oldestMsgId = hsReader.string()
+                  else if (hf === 3 && hw === 0) hs.oldestMsgFromMe = hsReader.bool()
+                  else if (hf === 4 && hw === 0) hs.onDemandMsgCount = hsReader.int32()
+                  else if (hf === 5 && hw === 0) hs.oldestMsgTimestampMs = readInt64AsNumber(hsReader)
+                  else hsReader.skipType(hw)
                 }
+                pdo.historySyncOnDemandRequest = hs
+              } else {
+                reqReader.skipType(rw)
               }
-              protoMsg.peerDataOperationRequestMessage = pdo
-              break
             }
-            default: sub.skipType(st & 7); break
+            protoMsg.peerDataOperationRequestMessage = pdo
+          } else {
+            sub.skipType(sw)
           }
         }
         msg.protocolMessage = protoMsg
@@ -786,12 +740,12 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const arr: WAContactsArrayMessage = { contacts: [] }
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: arr.displayName = sub.string(); break
-            case 2: arr.contacts!.push(decodeContactMessage(sub.bytes())); break
-            case 17: arr.contextInfo = decodeContextInfo(sub.bytes()); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) arr.displayName = sub.string()
+          else if (sf === 2 && sw === 2) arr.contacts!.push(decodeContactMessage(sub.bytes()))
+          else if (sf === 17 && sw === 2) arr.contextInfo = decodeContextInfo(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.contactsArrayMessage = arr
         break
@@ -802,21 +756,21 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const sticker: WAStickerMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: sticker.url = sub.string(); break
-            case 2: sticker.fileSha256 = new Uint8Array(sub.bytes()); break
-            case 3: sticker.fileEncSha256 = new Uint8Array(sub.bytes()); break
-            case 4: sticker.mediaKey = new Uint8Array(sub.bytes()); break
-            case 5: sticker.mimetype = sub.string(); break
-            case 6: sticker.height = sub.uint32(); break
-            case 7: sticker.width = sub.uint32(); break
-            case 8: sticker.directPath = sub.string(); break
-            case 9: sticker.fileLength = readUint64AsNumber(sub); break
-            case 10: sticker.mediaKeyTimestamp = readInt64AsNumber(sub); break
-            case 13: sticker.isAnimated = sub.bool(); break
-            case 17: sticker.contextInfo = decodeContextInfo(sub.bytes()); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) sticker.url = sub.string()
+          else if (sf === 2 && sw === 2) sticker.fileSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 3 && sw === 2) sticker.fileEncSha256 = new Uint8Array(sub.bytes())
+          else if (sf === 4 && sw === 2) sticker.mediaKey = new Uint8Array(sub.bytes())
+          else if (sf === 5 && sw === 2) sticker.mimetype = sub.string()
+          else if (sf === 6 && sw === 0) sticker.height = sub.uint32()
+          else if (sf === 7 && sw === 0) sticker.width = sub.uint32()
+          else if (sf === 8 && sw === 2) sticker.directPath = sub.string()
+          else if (sf === 9 && sw === 0) sticker.fileLength = readUint64AsNumber(sub)
+          else if (sf === 10 && sw === 0) sticker.mediaKeyTimestamp = readInt64AsNumber(sub)
+          else if (sf === 13 && sw === 0) sticker.isAnimated = sub.bool()
+          else if (sf === 17 && sw === 2) sticker.contextInfo = decodeContextInfo(sub.bytes())
+          else sub.skipType(sw)
         }
         msg.stickerMessage = sticker
         break
@@ -828,9 +782,11 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
           const dsm: WADeviceSentMessage = {}
           while (sub.pos < sub.len) {
             const st = sub.uint32()
-            if (st >>> 3 === 1) dsm.destinationJid = sub.string()
-            else if (st >>> 3 === 2) dsm.message = decodeWAMessage(sub.bytes())
-            else sub.skipType(st & 7)
+            const sf = st >>> 3
+            const sw = st & 7
+            if (sf === 1 && sw === 2) dsm.destinationJid = sub.string()
+            else if (sf === 2 && sw === 2) dsm.message = decodeWAMessage(sub.bytes())
+            else sub.skipType(sw)
           }
           return dsm
         })()
@@ -849,12 +805,12 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         const react: WAReactionMessage = {}
         while (sub.pos < sub.len) {
           const st = sub.uint32()
-          switch (st >>> 3) {
-            case 1: react.key = decodeMessageKey(sub.bytes()); break
-            case 2: react.text = sub.string(); break
-            case 4: react.senderTimestampMs = readInt64AsNumber(sub); break
-            default: sub.skipType(st & 7); break
-          }
+          const sf = st >>> 3
+          const sw = st & 7
+          if (sf === 1 && sw === 2) react.key = decodeMessageKey(sub.bytes())
+          else if (sf === 2 && sw === 2) react.text = sub.string()
+          else if (sf === 4 && sw === 0) react.senderTimestampMs = readInt64AsNumber(sub)
+          else sub.skipType(sw)
         }
         msg.reactionMessage = react
         break
@@ -868,6 +824,10 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         msg.viewOnceMessageV2 = decodeFutureProofMessage(reader.bytes())
         break
 
+      case 58:
+        msg.editedMessage = decodeFutureProofMessage(reader.bytes())
+        break
+
       case 59:
         msg.viewOnceMessageV2Extension = decodeFutureProofMessage(reader.bytes())
         break
@@ -876,12 +836,8 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         msg.ptvMessage = decodeVideoMessage(reader.bytes())
         break
 
-      case 70:
-        msg.editedMessage = decodeFutureProofMessage(reader.bytes())
-        break
-
       default:
-        reader.skipType(tag & 7)
+        reader.skipType(wire)
         break
     }
   }
@@ -1128,7 +1084,7 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
   }
 
   if (msg.editedMessage) {
-    writer.uint32(562).bytes(encodeFutureProofMessage(msg.editedMessage))
+    writer.uint32(466).bytes(encodeFutureProofMessage(msg.editedMessage))
   }
 
   return writer.finish()
@@ -1173,32 +1129,16 @@ function decodeWebMessageInfo(bytes: Uint8Array): WAMessage {
 
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        key = decodeMessageKey(reader.bytes())
-        break
-      case 2:
-        message = decodeWAMessage(reader.bytes())
-        break
-      case 3:
-        messageTimestamp = readUint64AsNumber(reader)
-        break
-      case 5:
-        participant = reader.string()
-        break
-      case 19:
-        pushName = reader.string()
-        break
-      case 24:
-        messageStubType = reader.int32() as MessageStubTypeValue
-        break
-      case 25:
-        messageStubParameters.push(reader.string())
-        break
-      default:
-        reader.skipType(tag & 7)
-        break
-    }
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) key = decodeMessageKey(reader.bytes())
+    else if (field === 2 && wire === 2) message = decodeWAMessage(reader.bytes())
+    else if (field === 3 && wire === 0) messageTimestamp = readUint64AsNumber(reader)
+    else if (field === 5 && wire === 2) participant = reader.string()
+    else if (field === 19 && wire === 2) pushName = reader.string()
+    else if (field === 24 && wire === 0) messageStubType = reader.int32() as MessageStubTypeValue
+    else if (field === 26 && wire === 2) messageStubParameters.push(reader.string())
+    else reader.skipType(wire)
   }
 
   return {
@@ -1226,7 +1166,7 @@ function encodeWebMessageInfo(msg: WAMessage): Uint8Array {
   if (msg.messageStubType !== undefined) writer.uint32(192).int32(msg.messageStubType)
   if (msg.messageStubParameters) {
     for (const p of msg.messageStubParameters) {
-      writer.uint32(202).string(p)
+      writer.uint32(210).string(p)
     }
   }
   return writer.finish()
@@ -1270,99 +1210,95 @@ export function decodeHistorySync(rawBytes: Uint8Array): WAHistorySync {
 
   while (reader.pos < reader.len) {
     const tag = reader.uint32()
-    switch (tag >>> 3) {
-      case 1:
-        out.syncType = reader.int32()
-        break
-      case 2: {
-        const convReader = protobuf.Reader.create(reader.bytes())
-        const conv: WAHistorySyncConversation = { id: '', messages: [] }
-        while (convReader.pos < convReader.len) {
-          const ct = convReader.uint32()
-          switch (ct >>> 3) {
-            case 1:
-              conv.id = convReader.string()
-              break
-            case 2: {
-              const histMsgReader = protobuf.Reader.create(convReader.bytes())
-              while (histMsgReader.pos < histMsgReader.len) {
-                const hmt = histMsgReader.uint32()
-                if (hmt >>> 3 === 1) {
-                  const decodedMsg = decodeWebMessageInfo(histMsgReader.bytes())
-                  if (!decodedMsg.key.remoteJid && conv.id) {
-                    decodedMsg.key.remoteJid = conv.id
-                  }
-                  conv.messages.push(decodedMsg)
-                } else {
-                  histMsgReader.skipType(hmt & 7)
-                }
+    const field = tag >>> 3
+    const wire = tag & 7
+
+    if (field === 1 && wire === 0) {
+      out.syncType = reader.int32()
+    } else if (field === 2 && wire === 2) {
+      const convReader = protobuf.Reader.create(reader.bytes())
+      const conv: WAHistorySyncConversation = { id: '', messages: [] }
+      let displayName: string | undefined
+      while (convReader.pos < convReader.len) {
+        const ct = convReader.uint32()
+        const cf = ct >>> 3
+        const cw = ct & 7
+        if (cf === 1 && cw === 2) {
+          conv.id = convReader.string()
+        } else if (cf === 2 && cw === 2) {
+          const histMsgReader = protobuf.Reader.create(convReader.bytes())
+          while (histMsgReader.pos < histMsgReader.len) {
+            const hmt = histMsgReader.uint32()
+            const hmf = hmt >>> 3
+            const hmw = hmt & 7
+            if (hmf === 1 && hmw === 2) {
+              const decodedMsg = decodeWebMessageInfo(histMsgReader.bytes())
+              if (!decodedMsg.key.remoteJid && conv.id) {
+                decodedMsg.key.remoteJid = conv.id
               }
-              break
+              conv.messages.push(decodedMsg)
+            } else {
+              histMsgReader.skipType(hmw)
             }
-            case 12:
-              conv.conversationTimestamp = readUint64AsNumber(convReader)
-              break
-            case 16:
-              conv.unreadCount = convReader.uint32()
-              break
-            case 17:
-              conv.archived = convReader.bool()
-              break
-            case 26:
-              conv.name = convReader.string()
-              break
-            case 38:
-              conv.pnJid = convReader.string()
-              break
-            case 42:
-              conv.lidJid = convReader.string()
-              break
-            default:
-              convReader.skipType(ct & 7)
-              break
           }
+        } else if (cf === 6 && cw === 0) {
+          conv.unreadCount = convReader.uint32()
+        } else if (cf === 12 && cw === 0) {
+          conv.conversationTimestamp = readUint64AsNumber(convReader)
+        } else if (cf === 13 && cw === 2) {
+          conv.name = convReader.string()
+        } else if (cf === 16 && cw === 0) {
+          conv.archived = convReader.bool()
+        } else if (cf === 38 && cw === 2) {
+          displayName = convReader.string()
+        } else if (cf === 39 && cw === 2) {
+          conv.pnJid = convReader.string()
+        } else if (cf === 42 && cw === 2) {
+          conv.lidJid = convReader.string()
+        } else {
+          convReader.skipType(cw)
         }
-        if (conv.id) {
-          out.conversations.push(conv)
-        }
-        break
       }
-      case 6:
-        out.progress = reader.uint32()
-        break
-      case 7: {
-        const pnReader = protobuf.Reader.create(reader.bytes())
-        let id = ''
-        let pushname: string | undefined
-        while (pnReader.pos < pnReader.len) {
-          const pt = pnReader.uint32()
-          if (pt >>> 3 === 1) id = pnReader.string()
-          else if (pt >>> 3 === 2) pushname = pnReader.string()
-          else pnReader.skipType(pt & 7)
-        }
-        if (id) {
-          out.pushnames.push({ id, ...(pushname ? { pushname } : {}) })
-        }
-        break
+      if (!conv.name && displayName) {
+        conv.name = displayName
       }
-      case 15: {
-        const mapReader = protobuf.Reader.create(reader.bytes())
-        let lidJid = ''
-        let pnJid = ''
-        while (mapReader.pos < mapReader.len) {
-          const mt = mapReader.uint32()
-          if (mt >>> 3 === 1) lidJid = mapReader.string()
-          else if (mt >>> 3 === 2) pnJid = mapReader.string()
-          else mapReader.skipType(mt & 7)
-        }
-        if (lidJid && pnJid) {
-          out.phoneNumberToLidMappings.push({ lidJid, pnJid })
-        }
-        break
+      if (conv.id) {
+        out.conversations.push(conv)
       }
-      default:
-        reader.skipType(tag & 7)
-        break
+    } else if (field === 6 && wire === 0) {
+      out.progress = reader.uint32()
+    } else if (field === 7 && wire === 2) {
+      const pnReader = protobuf.Reader.create(reader.bytes())
+      let id = ''
+      let pushname: string | undefined
+      while (pnReader.pos < pnReader.len) {
+        const pt = pnReader.uint32()
+        const pf = pt >>> 3
+        const pw = pt & 7
+        if (pf === 1 && pw === 2) id = pnReader.string()
+        else if (pf === 2 && pw === 2) pushname = pnReader.string()
+        else pnReader.skipType(pw)
+      }
+      if (id) {
+        out.pushnames.push({ id, ...(pushname ? { pushname } : {}) })
+      }
+    } else if (field === 15 && wire === 2) {
+      const mapReader = protobuf.Reader.create(reader.bytes())
+      let pnJid = ''
+      let lidJid = ''
+      while (mapReader.pos < mapReader.len) {
+        const mt = mapReader.uint32()
+        const mf = mt >>> 3
+        const mw = mt & 7
+        if (mf === 1 && mw === 2) pnJid = mapReader.string()
+        else if (mf === 2 && mw === 2) lidJid = mapReader.string()
+        else mapReader.skipType(mw)
+      }
+      if (lidJid && pnJid) {
+        out.phoneNumberToLidMappings.push({ lidJid, pnJid })
+      }
+    } else {
+      reader.skipType(wire)
     }
   }
 
@@ -1384,20 +1320,20 @@ export function encodeHistorySync(history: WAHistorySync): Uint8Array {
       hmWriter.uint32(10).bytes(encodeWebMessageInfo(msg))
       cWriter.uint32(18).bytes(hmWriter.finish())
     }
+    if (conv.unreadCount !== undefined) {
+      cWriter.uint32(48).uint32(conv.unreadCount)
+    }
     if (conv.conversationTimestamp !== undefined) {
       cWriter.uint32(96).uint64(conv.conversationTimestamp)
     }
-    if (conv.unreadCount !== undefined) {
-      cWriter.uint32(128).uint32(conv.unreadCount)
+    if (conv.name !== undefined) {
+      cWriter.uint32(106).string(conv.name)
     }
     if (conv.archived !== undefined) {
-      cWriter.uint32(136).bool(conv.archived)
-    }
-    if (conv.name !== undefined) {
-      cWriter.uint32(210).string(conv.name)
+      cWriter.uint32(128).bool(conv.archived)
     }
     if (conv.pnJid !== undefined) {
-      cWriter.uint32(306).string(conv.pnJid)
+      cWriter.uint32(314).string(conv.pnJid)
     }
     if (conv.lidJid !== undefined) {
       cWriter.uint32(338).string(conv.lidJid)
@@ -1418,8 +1354,8 @@ export function encodeHistorySync(history: WAHistorySync): Uint8Array {
 
   for (const mapping of history.phoneNumberToLidMappings) {
     const mWriter = protobuf.Writer.create()
-    mWriter.uint32(10).string(mapping.lidJid)
-    mWriter.uint32(18).string(mapping.pnJid)
+    mWriter.uint32(10).string(mapping.pnJid)
+    mWriter.uint32(18).string(mapping.lidJid)
     writer.uint32(122).bytes(mWriter.finish())
   }
 
