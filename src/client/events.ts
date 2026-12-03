@@ -10,7 +10,7 @@ import {
 } from '../messages/index.js'
 import type { PresenceType } from '../safety/index.js'
 import type { LIDPNPair } from '../signal/index.js'
-import type { BinaryNode } from '../types/index.js'
+import type { BinaryNode, BinaryNodeAttributes } from '../types/index.js'
 import { extractGroupMetadata, normalizeUserJid, type GroupMetadata } from './queries.js'
 
 /**
@@ -557,4 +557,111 @@ export function buildHistorySyncEvent(
   }
 
   return { event, lidMappings }
+}
+
+function asNonEmptyAttr(val: unknown): string | undefined {
+  if (typeof val === 'string' && val.length > 0) return val
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val)
+  return undefined
+}
+
+/**
+ * Constrói a stanza `<ack>` oficial do WhatsApp Web Multi-Device em resposta a uma stanza
+ * recebida (`<message>`, `<notification>`, `<receipt>`, `<call>`, `<status>`).
+ *
+ * Retorna `null` caso a stanza de origem não possua os atributos obrigatórios `id` ou `from`.
+ */
+export function buildAckNode(
+  node: BinaryNode,
+  options: {
+    errorCode?: number
+    meId?: string
+  } = {}
+): BinaryNode | null {
+  const id = asNonEmptyAttr(node.attrs.id)
+  const to = asNonEmptyString(node.attrs.from)
+  if (!id || !to) {
+    return null
+  }
+
+  const attrs: BinaryNodeAttributes = {
+    id,
+    to,
+    class: node.tag,
+  }
+
+  const errorCode = options.errorCode
+  const hasError = errorCode !== undefined && errorCode !== 0
+  if (hasError) {
+    attrs.error = String(errorCode)
+  }
+
+  const participant = asNonEmptyString(node.attrs.participant)
+  if (participant) {
+    attrs.participant = participant
+  }
+
+  const recipient = asNonEmptyString(node.attrs.recipient)
+  if (recipient) {
+    attrs.recipient = recipient
+  }
+
+  const isUnavailableMessage =
+    node.tag === 'message' && Boolean(BinaryProtocol.getChildNode(node, 'unavailable'))
+
+  const type = asNonEmptyString(node.attrs.type)
+  if (type && (node.tag !== 'message' || isUnavailableMessage || hasError)) {
+    attrs.type = type
+  }
+
+  if (isUnavailableMessage && options.meId) {
+    attrs.from = options.meId
+  }
+
+  return BinaryProtocol.createNode('ack', attrs)
+}
+
+/**
+ * Constrói a stanza `<receipt>` de entrega oficial do WhatsApp Web Multi-Device em resposta
+ * a uma `<message>` recebida e decifrada com sucesso.
+ *
+ * - Mensagens `category="peer"` (ex.: `HISTORY_SYNC_NOTIFICATION`) usam `type="peer_msg"`.
+ * - Mensagens `fromMe` sincronizadas de outro aparelho vinculado usam `type="sender"`.
+ * - Mensagens comuns (DM, grupo ou broadcast) não definem `type` (delivery receipt padrão).
+ * - Newsletters (`@newsletter`) e stanzas sem `id`/`from` retornam `null`.
+ */
+export function buildDeliveryReceiptNode(
+  node: BinaryNode,
+  options: {
+    fromMe?: boolean
+  } = {}
+): BinaryNode | null {
+  const id = asNonEmptyAttr(node.attrs.id)
+  const to = asNonEmptyString(node.attrs.from)
+  if (!id || !to || to.endsWith('@newsletter')) {
+    return null
+  }
+
+  const attrs: BinaryNodeAttributes = {
+    id,
+    to,
+  }
+
+  const recipient = asNonEmptyString(node.attrs.recipient)
+  if (recipient) {
+    attrs.recipient = recipient
+  }
+
+  const participant = asNonEmptyString(node.attrs.participant)
+  if (participant) {
+    attrs.participant = participant
+  }
+
+  if (node.attrs.category === 'peer') {
+    attrs.type = 'peer_msg'
+  } else if (options.fromMe) {
+    attrs.type = 'sender'
+  }
+
+  return BinaryProtocol.createNode('receipt', attrs)
 }

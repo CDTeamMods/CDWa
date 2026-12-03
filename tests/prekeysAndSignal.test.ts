@@ -5,8 +5,13 @@ import path from 'path'
 import makeWASocket, {
   useSecureAuthState,
   BinaryProtocol,
+  CryptoEngine,
   DJB_KEY_PREFIX,
+  encodePreKeyWhisperMessage,
+  encodeSenderKeyDistributionMessage,
+  initInitiatorSession,
   padRandomMax16,
+  ratchetEncrypt,
   encodeWAMessage,
   type AuthenticationCreds,
   type BinaryNode,
@@ -265,5 +270,324 @@ describe('PreKey Management, Signal Repository & LID Mapping', () => {
       lid: '112233445566@lid',
       pn: '5511999999999@s.whatsapp.net',
     })
+  })
+
+  it('deve reutilizar sessão existente em pkmsg consecutivas com a mesma remoteBaseKey após consumo de pre-key-16 (inclusive fora de ordem e após reload do disco)', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const aliceJid = '5511999999999@s.whatsapp.net'
+    const bobJid = '5511888888888@s.whatsapp.net'
+
+    const bobSock = makeWASocket({ auth: bobAuth })
+    await bobSock.updateCreds({ registered: true, me: { id: bobJid } })
+
+    const preKey16 = CryptoEngine.generateKeyPair()
+    const preKey17 = CryptoEngine.generateKeyPair()
+    await bobAuth.keys.set({
+      'pre-key': {
+        '16': preKey16,
+        '17': preKey17,
+      },
+    })
+
+    // Alice inicia sessão X3DH usando pre-key-16 e envia 3 mensagens consecutivas como `pkmsg`
+    // com a MESMA baseKey e o MESMO preKeyId=16 (comportamento real do Signal até Bob responder).
+    const { session: aliceSession1, baseKey: baseKey1 } = initInitiatorSession({
+      localIdentityKey: aliceAuth.creds.signedIdentityKey,
+      remoteBundle: {
+        registrationId: bobAuth.creds.registrationId,
+        identityKey: bobAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: bobAuth.creds.signedPreKey.keyId,
+          public: bobAuth.creds.signedPreKey.public,
+        },
+        preKey: {
+          keyId: 16,
+          public: preKey16.public,
+        },
+      },
+    })
+
+    const makePkmsg = (
+      session: typeof aliceSession1,
+      baseKey: typeof baseKey1,
+      preKeyId: number,
+      text: string
+    ) => {
+      const inner = ratchetEncrypt(session, new TextEncoder().encode(text))
+      return encodePreKeyWhisperMessage({
+        registrationId: aliceAuth.creds.registrationId,
+        preKeyId,
+        signedPreKeyId: bobAuth.creds.signedPreKey.keyId,
+        baseKey: baseKey.public,
+        identityKey: aliceAuth.creds.signedIdentityKey.public,
+        message: inner,
+      })
+    }
+
+    const pkmsg1 = makePkmsg(aliceSession1, baseKey1, 16, 'Mensagem 1 via pkmsg')
+    const pkmsg2 = makePkmsg(aliceSession1, baseKey1, 16, 'Mensagem 2 via pkmsg')
+    const pkmsg3 = makePkmsg(aliceSession1, baseKey1, 16, 'Mensagem 3 via pkmsg')
+
+    // 1. Primeira mensagem cria sessão, salva remoteBaseKey e consome pre-key-16
+    const dec1 = await bobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsg1)
+    expect(new TextDecoder().decode(dec1)).toBe('Mensagem 1 via pkmsg')
+    expect((await bobAuth.keys.get('pre-key', ['16']))['16']).toBeUndefined()
+
+    const savedSession = await bobSock.signal!.getSession(bobSock.signal!.jidToSignalAddress(aliceJid))
+    expect(savedSession?.remoteBaseKey).toBeDefined()
+
+    // 2. Recarrega auth do disco (valida BufferJSON round-trip de remoteBaseKey) e entrega pkmsg3 ANTES de pkmsg2
+    const reloadedBobAuth = await useSecureAuthState(bobDir)
+    const reloadedBobSock = makeWASocket({ auth: reloadedBobAuth })
+
+    const dec3 = await reloadedBobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsg3)
+    expect(new TextDecoder().decode(dec3)).toBe('Mensagem 3 via pkmsg')
+
+    const dec2 = await reloadedBobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsg2)
+    expect(new TextDecoder().decode(dec2)).toBe('Mensagem 2 via pkmsg')
+
+    // 3. Nova sessão X3DH com nova baseKey + pre-key-17 deve exigir e consumir pre-key-17
+    const { session: aliceSession2, baseKey: baseKey2 } = initInitiatorSession({
+      localIdentityKey: aliceAuth.creds.signedIdentityKey,
+      remoteBundle: {
+        registrationId: bobAuth.creds.registrationId,
+        identityKey: bobAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: bobAuth.creds.signedPreKey.keyId,
+          public: bobAuth.creds.signedPreKey.public,
+        },
+        preKey: {
+          keyId: 17,
+          public: preKey17.public,
+        },
+      },
+    })
+    const pkmsgNewSession = makePkmsg(aliceSession2, baseKey2, 17, 'Nova sessao X3DH')
+    const decNew = await reloadedBobSock.signal!.decryptPreKeyWhisperMessage(
+      aliceJid,
+      pkmsgNewSession
+    )
+    expect(new TextDecoder().decode(decNew)).toBe('Nova sessao X3DH')
+    expect((await reloadedBobAuth.keys.get('pre-key', ['17']))['17']).toBeUndefined()
+
+    // 4. Nova baseKey referenciando PreKey inexistente (99) deve continuar falhando com Invalid PreKey ID: 99
+    const fakePreKey = CryptoEngine.generateKeyPair()
+    const { session: aliceSession3, baseKey: baseKey3 } = initInitiatorSession({
+      localIdentityKey: aliceAuth.creds.signedIdentityKey,
+      remoteBundle: {
+        registrationId: bobAuth.creds.registrationId,
+        identityKey: bobAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: bobAuth.creds.signedPreKey.keyId,
+          public: bobAuth.creds.signedPreKey.public,
+        },
+        preKey: {
+          keyId: 99,
+          public: fakePreKey.public,
+        },
+      },
+    })
+    const pkmsgMissingPreKey = makePkmsg(aliceSession3, baseKey3, 99, 'PreKey ausente')
+    await expect(
+      reloadedBobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsgMissingPreKey)
+    ).rejects.toThrow('Invalid PreKey ID: 99')
+  })
+
+  it('deve suportar retrocompatibilidade com sessões legadas sem remoteBaseKey em pkmsg consecutiva', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const aliceJid = '5511999999999@s.whatsapp.net'
+    const bobSock = makeWASocket({ auth: bobAuth })
+
+    const preKey16 = CryptoEngine.generateKeyPair()
+    await bobAuth.keys.set({ 'pre-key': { '16': preKey16 } })
+
+    const { session: aliceSession, baseKey } = initInitiatorSession({
+      localIdentityKey: aliceAuth.creds.signedIdentityKey,
+      remoteBundle: {
+        registrationId: bobAuth.creds.registrationId,
+        identityKey: bobAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: bobAuth.creds.signedPreKey.keyId,
+          public: bobAuth.creds.signedPreKey.public,
+        },
+        preKey: {
+          keyId: 16,
+          public: preKey16.public,
+        },
+      },
+    })
+
+    const pkmsg1 = encodePreKeyWhisperMessage({
+      registrationId: aliceAuth.creds.registrationId,
+      preKeyId: 16,
+      signedPreKeyId: bobAuth.creds.signedPreKey.keyId,
+      baseKey: baseKey.public,
+      identityKey: aliceAuth.creds.signedIdentityKey.public,
+      message: ratchetEncrypt(aliceSession, new TextEncoder().encode('Legado 1')),
+    })
+    const pkmsg2 = encodePreKeyWhisperMessage({
+      registrationId: aliceAuth.creds.registrationId,
+      preKeyId: 16,
+      signedPreKeyId: bobAuth.creds.signedPreKey.keyId,
+      baseKey: baseKey.public,
+      identityKey: aliceAuth.creds.signedIdentityKey.public,
+      message: ratchetEncrypt(aliceSession, new TextEncoder().encode('Legado 2')),
+    })
+
+    await bobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsg1)
+
+    // Simula sessão salva por versão anterior (sem remoteBaseKey)
+    const addr = bobSock.signal!.jidToSignalAddress(aliceJid)
+    const legacySession = (await bobSock.signal!.getSession(addr))!
+    delete legacySession.remoteBaseKey
+    await bobSock.signal!.saveSession(addr, legacySession)
+
+    // Mesmo sem pre-key-16 e sem remoteBaseKey, decifra via fallback e preenche remoteBaseKey
+    const dec2 = await bobSock.signal!.decryptPreKeyWhisperMessage(aliceJid, pkmsg2)
+    expect(new TextDecoder().decode(dec2)).toBe('Legado 2')
+
+    const migrated = await bobSock.signal!.getSession(addr)
+    expect(migrated?.remoteBaseKey).toBeDefined()
+  })
+
+  it('processSenderKeyDistributionMessage não deve sobrescrever estado do mesmo keyId quando iteration existente >= recebida, preservando messageKeys', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const groupId = '120363042000000000@g.us'
+    const aliceJid = '5511999999999@s.whatsapp.net'
+
+    const aliceSock = makeWASocket({ auth: aliceAuth })
+    const bobSock = makeWASocket({ auth: bobAuth })
+
+    // 1. Alice cria SenderKey (iteration 0) e distribui para Bob
+    const { state: aliceInitialState, distributionMessage: skdmIter0 } =
+      await aliceSock.signal!.createSenderKeyDistribution(groupId, aliceJid)
+
+    await bobSock.signal!.processSenderKeyDistributionMessage(groupId, aliceJid, skdmIter0)
+
+    // Alice cifra 3 mensagens: iter 0, iter 1 e iter 2
+    const skmsg0 = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 0')
+    )
+    const skmsg1 = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 1 (atrasada)')
+    )
+    const skmsg2 = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 2')
+    )
+
+    // Bob decifra iter 0 e depois iter 2 (pulando iter 1 -> gera messageKeys['1'] e avança iteration para 3)
+    expect(
+      new TextDecoder().decode(await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, skmsg0))
+    ).toBe('Grupo iter 0')
+    expect(
+      new TextDecoder().decode(await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, skmsg2))
+    ).toBe('Grupo iter 2')
+
+    const beforeRedist = await bobSock.signal!.getGroupSenderKey(groupId, aliceJid)
+    expect(beforeRedist?.keyId).toBe(aliceInitialState.keyId)
+    expect(beforeRedist?.iteration).toBe(3)
+    expect(beforeRedist?.messageKeys['1']).toBeDefined()
+
+    // 2. Reenvio da MESMA SenderKeyDistributionMessage (mesmo keyId, iteration 0 < 3) NÃO deve regredir nem apagar messageKeys
+    const afterRedist = await bobSock.signal!.processSenderKeyDistributionMessage(
+      groupId,
+      aliceJid,
+      skdmIter0
+    )
+    expect(afterRedist.keyId).toBe(aliceInitialState.keyId)
+    expect(afterRedist.iteration).toBe(3)
+    expect(afterRedist.messageKeys['1']).toBeDefined()
+
+    // Mensagem atrasada iter 1 ainda decifra usando messageKeys['1'] preservada!
+    expect(
+      new TextDecoder().decode(await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, skmsg1))
+    ).toBe('Grupo iter 1 (atrasada)')
+
+    // 3. Redistribuição do mesmo keyId com iteration mais avançada (ex.: iteration 5 > 3) avança preservando messageKeys
+    const aliceAfterIter2 = (await aliceSock.signal!.getGroupSenderKey(groupId, aliceJid))!
+    // Simula mensagem pulada guardada antes de receber SKDM mais recente
+    const skmsg3 = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 3')
+    )
+    const skmsg4 = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 4')
+    )
+    // Bob decifra iter 4 (salva messageKeys['3'], iteration = 5)
+    expect(
+      new TextDecoder().decode(await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, skmsg4))
+    ).toBe('Grupo iter 4')
+
+    // Alice avança mais uma iteração e envia SKDM no estado iteration = 6
+    await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Grupo iter 5')
+    )
+    const aliceAt6 = (await aliceSock.signal!.getGroupSenderKey(groupId, aliceJid))!
+    expect(aliceAt6.iteration).toBe(6)
+    const skdmIter6 = encodeSenderKeyDistributionMessage({
+      id: aliceAfterIter2.keyId,
+      iteration: aliceAt6.iteration,
+      chainKey: aliceAt6.chainKey,
+      signingKey: aliceAt6.signingPublicKey,
+    })
+
+    const advanced = await bobSock.signal!.processSenderKeyDistributionMessage(
+      groupId,
+      aliceJid,
+      skdmIter6
+    )
+    expect(advanced.iteration).toBe(6)
+    expect(advanced.messageKeys['3']).toBeDefined()
+    expect(
+      new TextDecoder().decode(await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, skmsg3))
+    ).toBe('Grupo iter 3')
+
+    // 4. Novo keyId (rotação de SenderKey) substitui o estado e decifra normalmente
+    const { state: rotatedState, distributionMessage: rotatedSkdm } =
+      await aliceSock.signal!.createSenderKeyDistribution(groupId, aliceJid)
+    expect(rotatedState.keyId).not.toBe(aliceInitialState.keyId)
+
+    const bobRotated = await bobSock.signal!.processSenderKeyDistributionMessage(
+      groupId,
+      aliceJid,
+      rotatedSkdm
+    )
+    expect(bobRotated.keyId).toBe(rotatedState.keyId)
+    expect(bobRotated.iteration).toBe(0)
+    expect(bobRotated.messageKeys).toEqual({})
+
+    const rotatedMsg = await aliceSock.signal!.encryptSenderKeyMessage(
+      groupId,
+      aliceJid,
+      new TextEncoder().encode('Mensagem apos rotacao')
+    )
+    expect(
+      new TextDecoder().decode(
+        await bobSock.signal!.decryptSenderKeyMessage(groupId, aliceJid, rotatedMsg)
+      )
+    ).toBe('Mensagem apos rotacao')
   })
 })

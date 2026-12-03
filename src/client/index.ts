@@ -20,6 +20,7 @@ import { BinaryProtocol } from '../binary/index.js'
 import {
   MessageBuilder,
   HistorySyncType,
+  MessageStubType,
   ProtocolMessageType,
   createMediaConnQueryNode,
   decodeHistorySync,
@@ -42,6 +43,8 @@ import {
   type WAMessageKey,
 } from '../messages/index.js'
 import {
+  buildAckNode,
+  buildDeliveryReceiptNode,
   buildHistorySyncEvent,
   parseContactAndChatNotificationNode,
   parseGroupNotificationNode,
@@ -274,6 +277,8 @@ export class WhatsAppClient extends EventEmitter {
   private hasOpenedSession = false
   private mediaConnCache: MediaConnectionInfo | null = null
   private preKeyUploadChain: Promise<void> = Promise.resolve()
+  private incomingMessageChain: Promise<void> = Promise.resolve()
+  private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
   private qrTimer: NodeJS.Timeout | null = null
 
   /**
@@ -341,6 +346,7 @@ export class WhatsAppClient extends EventEmitter {
   public setAuthState(auth: AuthenticationState): void {
     this.auth = auth
     this.signal = new SignalEngine(auth.keys, auth.creds)
+    this.processedMessageIds.clear()
     this.socket.setAuthState(auth)
   }
 
@@ -716,6 +722,7 @@ export class WhatsAppClient extends EventEmitter {
 
     // Trata recibos de entrega, leitura, reprodução e retry (`messages.update`)
     if (node.tag === 'receipt') {
+      this.sendMessageAck(node)
       const updates = parseReceiptNode(node, this.auth?.creds.me?.id)
       const filtered = this.config.shouldIgnoreJid
         ? updates.filter((u) => !this.config.shouldIgnoreJid!(u.key.remoteJid))
@@ -726,16 +733,104 @@ export class WhatsAppClient extends EventEmitter {
       return
     }
 
-    // Trata notificações de grupos, contatos, foto de perfil e conversas
+    // Trata notificações de grupos, contatos, foto de perfil, criptografia e conversas
     if (node.tag === 'notification') {
+      this.sendMessageAck(node)
       void this.handleIncomingNotification(node)
       return
     }
 
-    // Trata mensagens recebidas (decriptação E2EE Signal + decodificação Protobuf + ProtocolMessage)
-    if (node.tag === 'message') {
-      void this.handleIncomingMessage(node)
+    // Confirma recebimento de stanzas de chamada e status top-level para evitar desconexão por ack timeout
+    if (node.tag === 'call' || node.tag === 'status') {
+      this.sendMessageAck(node)
+      return
     }
+
+    // Trata mensagens recebidas (envia <ack> imediato + serializa decriptação E2EE Signal + <receipt> de entrega)
+    if (node.tag === 'message') {
+      this.sendMessageAck(node)
+      this.incomingMessageChain = this.incomingMessageChain
+        .then(() => this.handleIncomingMessage(node))
+        .catch(() => {
+          // Erros de processamento já são capturados e emitidos por handleIncomingMessage
+        })
+    }
+  }
+
+  /**
+   * Envia uma stanza `<ack>` ao servidor do WhatsApp confirmando o recebimento de uma stanza
+   * (`<message>`, `<notification>`, `<receipt>`, `<call>` ou `<status>`), impedindo que o servidor
+   * reentregue a mesma stanza (o que causaria reuso de PreKeys consumidas ou iteração antiga de SenderKeys).
+   *
+   * @param node - Stanza recebida a confirmar.
+   * @param errorCode - Código de erro opcional (ex.: NACK) caso aplicável.
+   */
+  public sendMessageAck(node: BinaryNode, errorCode?: number): void {
+    const ackNode = buildAckNode(node, {
+      errorCode,
+      meId: this.auth?.creds.me?.id,
+    })
+    if (!ackNode) {
+      return
+    }
+    try {
+      this.socket.sendNode(ackNode)
+    } catch {
+      // Ignora quando disparado sem socket/handshake ativo (ex.: testes unitários)
+    }
+  }
+
+  /**
+   * Envia o recibo de entrega (`<receipt>`) correspondente a uma `<message>` decifrada com sucesso.
+   *
+   * @internal
+   */
+  private sendDeliveryReceipt(node: BinaryNode, fromMe: boolean): void {
+    const receiptNode = buildDeliveryReceiptNode(node, { fromMe })
+    if (!receiptNode) {
+      return
+    }
+    try {
+      this.socket.sendNode(receiptNode)
+    } catch {
+      // Ignora quando disparado sem socket/handshake ativo (ex.: testes unitários)
+    }
+  }
+
+  /**
+   * Gera chave de deduplicação para stanzas `<message>` já decifradas com sucesso nesta sessão.
+   *
+   * @internal
+   */
+  private getMessageDedupKey(node: BinaryNode): string | null {
+    const id = typeof node.attrs.id === 'string' && node.attrs.id.length > 0 ? node.attrs.id : null
+    const from =
+      typeof node.attrs.from === 'string' && node.attrs.from.length > 0 ? node.attrs.from : null
+    if (!id || !from) {
+      return null
+    }
+    const participant =
+      typeof node.attrs.participant === 'string' && node.attrs.participant.length > 0
+        ? node.attrs.participant
+        : ''
+    return `${from}|${participant}|${id}`
+  }
+
+  /**
+   * Registra uma mensagem decifrada com sucesso no cache FIFO limitado para evitar
+   * reprocessamento destrutivo de PreKeys/SenderKeys em caso de reentrega duplicada pelo servidor.
+   *
+   * @internal
+   */
+  private rememberProcessedMessage(key: string, fromMe: boolean, ignored: boolean): void {
+    const MAX_PROCESSED_MESSAGE_IDS = 1000
+    if (this.processedMessageIds.size >= MAX_PROCESSED_MESSAGE_IDS) {
+      const oldestKey = this.processedMessageIds.keys().next().value
+      if (oldestKey !== undefined) {
+        this.processedMessageIds.delete(oldestKey)
+      }
+    }
+    this.processedMessageIds.set(key, { fromMe, ignored })
   }
 
   /**
@@ -884,6 +979,17 @@ export class WhatsAppClient extends EventEmitter {
    */
   private async handleIncomingMessage(node: BinaryNode): Promise<void> {
     try {
+      const dedupKey = this.getMessageDedupKey(node)
+      if (dedupKey) {
+        const alreadyProcessed = this.processedMessageIds.get(dedupKey)
+        if (alreadyProcessed) {
+          if (!alreadyProcessed.ignored) {
+            this.sendDeliveryReceipt(node, alreadyProcessed.fromMe)
+          }
+          return
+        }
+      }
+
       const { message, type, lidMappings } = await decodeIncomingMessageNode(node, {
         signal: this.signal,
         creds: this.auth?.creds,
@@ -893,7 +999,19 @@ export class WhatsAppClient extends EventEmitter {
         this.emit('lid-mapping.update', mapping)
       }
 
-      if (this.config.shouldIgnoreJid?.(message.key.remoteJid)) {
+      const isIgnored = Boolean(this.config.shouldIgnoreJid?.(message.key.remoteJid))
+      const isDecryptionFailure = message.messageStubType === MessageStubType.CIPHERTEXT
+
+      if (!isDecryptionFailure) {
+        if (dedupKey) {
+          this.rememberProcessedMessage(dedupKey, message.key.fromMe, isIgnored)
+        }
+        if (!isIgnored) {
+          this.sendDeliveryReceipt(node, message.key.fromMe)
+        }
+      }
+
+      if (isIgnored) {
         return
       }
 
@@ -946,11 +1064,16 @@ export class WhatsAppClient extends EventEmitter {
       }
 
       // 3. Notificação de sincronização de histórico -> `messaging-history.set`
+      // Processado fora da fila de decriptação Signal para não bloquear mensagens subsequentes durante downloads da CDN
       if (
         protocolMsg?.type === ProtocolMessageType.HISTORY_SYNC_NOTIFICATION &&
         protocolMsg.historySyncNotification
       ) {
-        await this.processHistorySyncNotification(protocolMsg.historySyncNotification)
+        void this.processHistorySyncNotification(protocolMsg.historySyncNotification).catch(
+          (err) => {
+            this.emit('error', err instanceof Error ? err : new Error(String(err)))
+          }
+        )
         return
       }
 
@@ -1983,6 +2106,7 @@ export class WhatsAppClient extends EventEmitter {
       }
 
       this.isLoggingOut = false
+      this.processedMessageIds.clear()
       const logoutError = new DisconnectError(
         DisconnectReason.loggedOut,
         msg || 'Intentional Logout',
@@ -2074,6 +2198,8 @@ export function makeWASocket(config: SocketConfig = {}): WhatsAppClient {
 }
 
 export {
+  buildAckNode,
+  buildDeliveryReceiptNode,
   buildHistorySyncEvent,
   parsePresenceNode,
   parseReceiptNode,

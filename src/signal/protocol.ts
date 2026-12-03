@@ -141,6 +141,8 @@ export interface SignalSessionState {
   registrationId?: number
   remoteIdentityKey: Uint8Array
   localIdentityKey: Uint8Array
+  /** Chave efêmera base (X3DH) do remetente usada para identificar e reutilizar sessões em `pkmsg` consecutivas */
+  remoteBaseKey?: Uint8Array
   rootKey: Uint8Array
   sendingRatchetKey: KeyPair
   sendingChain: SignalChainState
@@ -705,6 +707,7 @@ export function initResponderSession(params: {
     registrationId: params.remoteRegistrationId,
     remoteIdentityKey: remoteIdentity,
     localIdentityKey: unprefixPublicKey(params.localIdentityKey.public),
+    remoteBaseKey: remoteBase,
     rootKey: initialRootKey,
     sendingRatchetKey: {
       public: unprefixPublicKey(params.localSignedPreKey.public),

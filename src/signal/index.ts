@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'crypto'
 import type { AuthenticationCreds, KeyPair, SignalKeyStore } from '../types/index.js'
 import { LIDMappingStore, type LIDPNPair } from './lidMapping.js'
 import {
@@ -12,10 +13,23 @@ import {
   ratchetEncrypt,
   senderKeyDecrypt,
   senderKeyEncrypt,
+  unprefixPublicKey,
   type RemotePreKeyBundle,
   type SenderKeyState,
   type SignalSessionState,
 } from './protocol.js'
+
+function arePublicKeysEqual(a?: Uint8Array, b?: Uint8Array): boolean {
+  if (!a || !b) return false
+  try {
+    const ua = unprefixPublicKey(a)
+    const ub = unprefixPublicKey(b)
+    if (ua.length !== ub.length) return false
+    return timingSafeEqual(ua, ub)
+  } catch {
+    return false
+  }
+}
 
 export * from './protocol.js'
 export * from './lidMapping.js'
@@ -247,6 +261,31 @@ export class SignalEngine {
 
     const decoded = decodePreKeyWhisperMessage(ciphertext)
 
+    // 0. Reutiliza sessão existente quando a `remoteBaseKey` é a mesma (no Signal Protocol,
+    // enquanto não respondemos ao remetente, todas as mensagens consecutivas chegam como `pkmsg`
+    // reutilizando a mesma `baseKey` e o mesmo `preKeyId`, que já foi consumido na 1ª mensagem).
+    const existing = await this.getSession(address)
+    if (existing) {
+      if (existing.remoteBaseKey && arePublicKeysEqual(existing.remoteBaseKey, decoded.baseKey)) {
+        const plaintext = ratchetDecrypt(existing, decoded.message)
+        await this.saveSession(address, existing)
+        return plaintext
+      }
+
+      // Retrocompatibilidade com sessões salvas antes de `remoteBaseKey` existir no estado:
+      // `ratchetDecrypt` valida o MAC antes de mutar a sessão, então só aceita se pertencer à mesma sessão.
+      if (!existing.remoteBaseKey) {
+        try {
+          const plaintext = ratchetDecrypt(existing, decoded.message)
+          existing.remoteBaseKey = decoded.baseKey
+          await this.saveSession(address, existing)
+          return plaintext
+        } catch {
+          // MAC/counter incompatível -> trata como nova sessão X3DH
+        }
+      }
+    }
+
     // 1. Localiza a SignedPreKey correspondente
     let localSignedPreKey: KeyPair | undefined
     if (activeCreds.signedPreKey.keyId === decoded.signedPreKeyId) {
@@ -312,6 +351,9 @@ export class SignalEngine {
   /**
    * Processa uma `SenderKeyDistributionMessage` recebida (normalmente dentro de `Message.senderKeyDistributionMessage`)
    * e armazena a Sender Key do participante para decriptação de mensagens `<enc type="skmsg">` do grupo.
+   *
+   * Caso já exista um estado salvo para o mesmo `keyId` com `iteration >= decoded.iteration`,
+   * mantém o estado atual intacto para evitar regressão de iteração e perda de `messageKeys`.
    */
   async processSenderKeyDistributionMessage(
     groupId: string,
@@ -319,12 +361,19 @@ export class SignalEngine {
     distributionBytes: Uint8Array
   ): Promise<SenderKeyState> {
     const decoded = decodeSenderKeyDistributionMessage(distributionBytes)
+    const existing = await this.getGroupSenderKey(groupId, senderIdOrJid)
+
+    if (existing && existing.keyId === decoded.id && existing.iteration >= decoded.iteration) {
+      return existing
+    }
+
     const state: SenderKeyState = {
       keyId: decoded.id,
       iteration: decoded.iteration,
       chainKey: decoded.chainKey,
       signingPublicKey: decoded.signingKey,
-      messageKeys: {},
+      messageKeys:
+        existing && existing.keyId === decoded.id ? { ...existing.messageKeys } : {},
     }
     await this.saveGroupSenderKey(groupId, senderIdOrJid, state)
     return state
