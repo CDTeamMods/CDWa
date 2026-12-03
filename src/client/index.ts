@@ -46,6 +46,8 @@ import {
   buildAckNode,
   buildDeliveryReceiptNode,
   buildHistorySyncEvent,
+  buildRetryReceiptNode,
+  encodeBigEndian,
   parseContactAndChatNotificationNode,
   parseGroupNotificationNode,
   parsePresenceNode,
@@ -58,6 +60,7 @@ import {
   type MessageUpdateEvent,
   type MessagingHistorySetEvent,
   type PresenceUpdateEvent,
+  type RetryReceiptKeysBundle,
 } from './events.js'
 import {
   createGroupFetchAllParticipatingQueryNode,
@@ -79,6 +82,7 @@ import type {
   AuthenticationCreds,
   ConnectionUpdate,
   BinaryNode,
+  KeyPair,
 } from '../types/index.js'
 
 export interface ClientEvents {
@@ -144,6 +148,24 @@ export interface LogoutOptions {
 const WA_ADV_ACCOUNT_SIG_PREFIX = new Uint8Array([6, 0])
 const WA_ADV_DEVICE_SIG_PREFIX = new Uint8Array([6, 1])
 const WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX = new Uint8Array([6, 5])
+const DEFAULT_MAX_MSG_RETRY_COUNT = 5
+const MSG_RETRY_TTL_MS = 5 * 60 * 1000
+
+function isDuplicateDecryptionError(errorText: string): boolean {
+  return (
+    errorText.includes('Message key used already or never filled') ||
+    errorText.includes('Received SenderKeyMessage with old iteration')
+  )
+}
+
+function shouldForceRetryKeysForError(errorText: string): boolean {
+  return (
+    errorText.includes('Invalid PreKey ID') ||
+    errorText.includes('Missing SignedPreKey') ||
+    errorText.includes('Bad MAC') ||
+    errorText.includes('No matching sessions')
+  )
+}
 
 function concatUint8Arrays(...arrays: Uint8Array[]): Uint8Array {
   const total = arrays.reduce((sum, arr) => sum + arr.length, 0)
@@ -279,6 +301,7 @@ export class WhatsAppClient extends EventEmitter {
   private preKeyUploadChain: Promise<void> = Promise.resolve()
   private incomingMessageChain: Promise<void> = Promise.resolve()
   private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
+  private msgRetryCounterMap: Map<string, { count: number; expiresAt: number }> = new Map()
   private qrTimer: NodeJS.Timeout | null = null
 
   /**
@@ -347,6 +370,7 @@ export class WhatsAppClient extends EventEmitter {
     this.auth = auth
     this.signal = new SignalEngine(auth.keys, auth.creds)
     this.processedMessageIds.clear()
+    this.msgRetryCounterMap.clear()
     this.socket.setAuthState(auth)
   }
 
@@ -798,6 +822,135 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Gera e persiste 1 nova one-time PreKey (`keyId = creds.nextPreKeyId`), avançando
+   * `creds.nextPreKeyId` via `updateCreds()` de forma serializada com `uploadPreKeys()`.
+   *
+   * @internal
+   */
+  private allocateSinglePreKey(): Promise<{ keyId: number; pair: KeyPair }> {
+    const execute = async (): Promise<{ keyId: number; pair: KeyPair }> => {
+      const auth = this.auth
+      if (!auth) {
+        throw new Error('AuthenticationState must be provided before allocating a PreKey')
+      }
+
+      const keyId = Math.max(1, auth.creds.nextPreKeyId || 1)
+      const pair = CryptoEngine.generateKeyPair()
+
+      await auth.keys.set({
+        'pre-key': {
+          [String(keyId)]: pair,
+        },
+      })
+
+      await this.updateCreds({
+        nextPreKeyId: keyId + 1,
+      })
+
+      return { keyId, pair }
+    }
+
+    const resultPromise = this.preKeyUploadChain.then(execute, execute)
+    this.preKeyUploadChain = resultPromise.then(
+      () => undefined,
+      () => undefined
+    )
+    return resultPromise
+  }
+
+  /**
+   * Envia uma stanza `<receipt type="retry">` solicitando ao remetente o reenvio de uma mensagem
+   * que falhou na decriptação Signal (`MessageStubType.CIPHERTEXT`), respeitando:
+   * - Ignora erros de duplicata (`Message key used already or never filled`, `Received SenderKeyMessage with old iteration`).
+   * - Controla tentativas por `msgId` com TTL de 5 min e limite `maxMsgRetryCount` (padrão: 5).
+   * - Anexa `<keys>` (gerando e persistindo 1 nova one-time PreKey antes do envio) quando
+   *   `retryCount >= 2` ou em erros de sessão/chave (`Invalid PreKey ID`, `Missing SignedPreKey`, `Bad MAC`, `No matching sessions`).
+   *
+   * @internal
+   */
+  private async sendRetryRequest(node: BinaryNode, errors: string[]): Promise<void> {
+    const auth = this.auth
+    if (!auth) {
+      return
+    }
+
+    const rawId = node.attrs.id
+    const msgId =
+      typeof rawId === 'string' && rawId.length > 0
+        ? rawId
+        : typeof rawId === 'number' && Number.isFinite(rawId)
+          ? String(rawId)
+          : undefined
+    const from = typeof node.attrs.from === 'string' && node.attrs.from.length > 0 ? node.attrs.from : undefined
+    if (!msgId || !from || from.endsWith('@newsletter')) {
+      return
+    }
+
+    // 1. Ignora retry para erros de duplicata (mensagem/iteração já processada anteriormente)
+    if (errors.some(isDuplicateDecryptionError)) {
+      return
+    }
+
+    // 2. Expurga entradas vencidas e verifica o contador de retry com TTL de 5 min
+    const now = Date.now()
+    for (const [id, entry] of this.msgRetryCounterMap) {
+      if (entry.expiresAt <= now) {
+        this.msgRetryCounterMap.delete(id)
+      }
+    }
+
+    const maxRetries = Math.max(0, this.config.maxMsgRetryCount ?? DEFAULT_MAX_MSG_RETRY_COUNT)
+    const existingEntry = this.msgRetryCounterMap.get(msgId)
+    const currentCount = existingEntry && existingEntry.expiresAt > now ? existingEntry.count : 0
+    const retryCount = currentCount + 1
+
+    if (retryCount > maxRetries) {
+      return
+    }
+
+    this.msgRetryCounterMap.set(msgId, {
+      count: retryCount,
+      expiresAt: now + MSG_RETRY_TTL_MS,
+    })
+
+    // 3. Gera nova one-time PreKey e anexa `<keys>` quando necessário para recriar a sessão X3DH
+    const shouldIncludeKeys = retryCount >= 2 || errors.some(shouldForceRetryKeysForError)
+    let keys: RetryReceiptKeysBundle | undefined
+
+    if (shouldIncludeKeys) {
+      const { keyId, pair } = await this.allocateSinglePreKey()
+      const creds = auth.creds
+      keys = {
+        identityKey: creds.signedIdentityKey.public,
+        preKey: {
+          keyId,
+          public: pair.public,
+        },
+        signedPreKey: {
+          keyId: creds.signedPreKey.keyId,
+          public: creds.signedPreKey.public,
+          signature: creds.signedPreKey.signature,
+        },
+      }
+    }
+
+    const retryNode = buildRetryReceiptNode(node, {
+      retryCount,
+      registrationId: auth.creds.registrationId,
+      ...(keys ? { keys } : {}),
+    })
+    if (!retryNode) {
+      return
+    }
+
+    try {
+      this.socket.sendNode(retryNode)
+    } catch {
+      // Ignora quando disparado sem socket/handshake ativo (ex.: testes unitários)
+    }
+  }
+
+  /**
    * Gera chave de deduplicação para stanzas `<message>` já decifradas com sucesso nesta sessão.
    *
    * @internal
@@ -1006,9 +1159,20 @@ export class WhatsAppClient extends EventEmitter {
         if (dedupKey) {
           this.rememberProcessedMessage(dedupKey, message.key.fromMe, isIgnored)
         }
+        const msgId =
+          typeof node.attrs.id === 'string' && node.attrs.id.length > 0
+            ? node.attrs.id
+            : typeof node.attrs.id === 'number' && Number.isFinite(node.attrs.id)
+              ? String(node.attrs.id)
+              : undefined
+        if (msgId) {
+          this.msgRetryCounterMap.delete(msgId)
+        }
         if (!isIgnored) {
           this.sendDeliveryReceipt(node, message.key.fromMe)
         }
+      } else if (!isIgnored) {
+        await this.sendRetryRequest(node, message.messageStubParameters ?? [])
       }
 
       if (isIgnored) {
@@ -1712,16 +1876,6 @@ export class WhatsAppClient extends EventEmitter {
       const creds = auth.creds
       const startPreKeyId = Math.max(1, creds.nextPreKeyId || 1)
 
-      const encodeBigEndian = (value: number, byteLength: number): Uint8Array => {
-        const out = new Uint8Array(byteLength)
-        let v = value >>> 0
-        for (let i = byteLength - 1; i >= 0; i--) {
-          out[i] = v & 0xff
-          v >>>= 8
-        }
-        return out
-      }
-
       // 1. Gera todas as novas one-time PreKeys Curve25519
       const preKeyRecord: Record<string, { public: Uint8Array; private: Uint8Array }> = {}
       const keyNodes: BinaryNode[] = []
@@ -2107,6 +2261,7 @@ export class WhatsAppClient extends EventEmitter {
 
       this.isLoggingOut = false
       this.processedMessageIds.clear()
+      this.msgRetryCounterMap.clear()
       const logoutError = new DisconnectError(
         DisconnectReason.loggedOut,
         msg || 'Intentional Logout',
@@ -2201,10 +2356,13 @@ export {
   buildAckNode,
   buildDeliveryReceiptNode,
   buildHistorySyncEvent,
+  buildRetryReceiptNode,
+  encodeBigEndian,
   parsePresenceNode,
   parseReceiptNode,
   parseGroupNotificationNode,
   parseContactAndChatNotificationNode,
+  type BuildRetryReceiptOptions,
   type MessageUpdateItem,
   type MessageUpdateEvent,
   type MessageDeleteEvent,
@@ -2216,6 +2374,7 @@ export {
   type GroupParticipantsUpdateEvent,
   type GroupUpdate,
   type MessagingHistorySetEvent,
+  type RetryReceiptKeysBundle,
 } from './events.js'
 export {
   normalizeUserJid,

@@ -148,6 +148,8 @@ export interface SocketConfig {
   }) => boolean
   /** Callback opcional para ignorar eventos de determinados JIDs (ex.: newsletters, status@broadcast) */
   shouldIgnoreJid?: (jid: string) => boolean
+  /** Número máximo de tentativas de `<receipt type="retry">` por mensagem com falha de decriptação (Padrão: 5) */
+  maxMsgRetryCount?: number
   /** Estado de autenticação obtido via `useSecureAuthState()` */
   auth?: AuthenticationState
   /** Configurações de segurança para armazenamento em disco */

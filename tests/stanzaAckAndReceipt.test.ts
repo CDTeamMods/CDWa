@@ -472,13 +472,13 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
       ])
     )
 
-    // 5. Falha de decriptação (CIPHERTEXT) -> envia <ack>, NÃO envia <receipt>, e permite retry futuro com o mesmo id
+    // 5. Falha de decriptação (CIPHERTEXT) -> envia <ack> + <receipt type="retry"> (NÃO delivery receipt), e permite retry futuro com o mesmo id
     const errPromise = new Promise<MessagesUpsertEvent>((resolve) =>
       sock.once('messages.upsert', resolve)
     )
     sock.socket.emit(
       'node',
-      BinaryProtocol.createNode('message', { id: 'FAIL-RETRY-1', from: customerJid, type: 'text' }, [
+      BinaryProtocol.createNode('message', { id: 'FAIL-RETRY-1', from: customerJid, type: 'text', t: 1733002500 }, [
         BinaryProtocol.createNode('enc', { type: 'msg', v: '2' }, new Uint8Array([0x33, 1, 2, 3, 4, 5, 6, 7, 8, 9])),
       ])
     )
@@ -486,12 +486,26 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
     expect(errEv.messages[0]!.messageStubType).toBe(MessageStubType.CIPHERTEXT)
     expect(ignoredUpserts).toHaveLength(0)
 
-    expect(sent.slice(5)).toEqual([
+    expect(sent.slice(5, 7)).toEqual([
       { tag: 'ack', attrs: { id: 'IGN-1', to: ignoredJid, class: 'message' } },
       { tag: 'ack', attrs: { id: 'FAIL-RETRY-1', to: customerJid, class: 'message' } },
     ])
+    const retryReceipt = sent[7]
+    expect(retryReceipt?.tag).toBe('receipt')
+    expect(retryReceipt?.attrs).toEqual({
+      id: 'FAIL-RETRY-1',
+      to: customerJid,
+      type: 'retry',
+    })
+    expect(BinaryProtocol.getChildNode(retryReceipt!, 'retry')?.attrs).toEqual({
+      v: '1',
+      id: 'FAIL-RETRY-1',
+      t: '1733002500',
+      count: '1',
+    })
+    expect(BinaryProtocol.getChildNode(retryReceipt!, 'keys')).toBeDefined()
 
-    // Retry bem-sucedido com o mesmo id 'FAIL-RETRY-1' deve ser processado e enviar <receipt>
+    // Retry bem-sucedido com o mesmo id 'FAIL-RETRY-1' deve ser processado e enviar delivery <receipt>
     const retryOkPromise = new Promise<MessagesUpsertEvent>((resolve) =>
       sock.once('messages.upsert', resolve)
     )
@@ -505,7 +519,7 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
     )
     const retryEv = await retryOkPromise
     expect(retryEv.messages[0]!.message?.conversation).toBe('Retry OK')
-    expect(sent.slice(7)).toEqual([
+    expect(sent.slice(8)).toEqual([
       { tag: 'ack', attrs: { id: 'FAIL-RETRY-1', to: customerJid, class: 'message' } },
       { tag: 'receipt', attrs: { id: 'FAIL-RETRY-1', to: customerJid } },
     ])

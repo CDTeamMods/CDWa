@@ -9,7 +9,7 @@ import {
   type WAMessageStatusValue,
 } from '../messages/index.js'
 import type { PresenceType } from '../safety/index.js'
-import type { LIDPNPair } from '../signal/index.js'
+import { DJB_KEY_PREFIX, type LIDPNPair } from '../signal/index.js'
 import type { BinaryNode, BinaryNodeAttributes } from '../types/index.js'
 import { extractGroupMetadata, normalizeUserJid, type GroupMetadata } from './queries.js'
 
@@ -664,4 +664,117 @@ export function buildDeliveryReceiptNode(
   }
 
   return BinaryProtocol.createNode('receipt', attrs)
+}
+
+/**
+ * Codifica um inteiro sem sinal em formato big-endian com o tamanho fixo de bytes especificado
+ * (ex.: 4 bytes para `registrationId`, 3 bytes para `preKeyId` e `signedPreKeyId`).
+ */
+export function encodeBigEndian(value: number, byteLength: number): Uint8Array {
+  const out = new Uint8Array(byteLength)
+  let v = value >>> 0
+  for (let i = byteLength - 1; i >= 0; i--) {
+    out[i] = v & 0xff
+    v >>>= 8
+  }
+  return out
+}
+
+/**
+ * Conjunto de chaves públicas X3DH anexado no filho `<keys>` de um `<receipt type="retry">`.
+ */
+export interface RetryReceiptKeysBundle {
+  /** Chave pública de identidade Signal (32 bytes) */
+  identityKey: Uint8Array
+  /** Nova one-time PreKey gerada e persistida antes do envio do retry */
+  preKey: {
+    keyId: number
+    public: Uint8Array
+  }
+  /** SignedPreKey ativa da sessão */
+  signedPreKey: {
+    keyId: number
+    public: Uint8Array
+    signature: Uint8Array
+  }
+}
+
+/**
+ * Opções para construção da stanza `<receipt type="retry">`.
+ */
+export interface BuildRetryReceiptOptions {
+  /** Número sequencial da tentativa de retry (`1..maxMsgRetryCount`) */
+  retryCount: number
+  /** `registrationId` local da sessão Signal */
+  registrationId: number
+  /** Bloco `<keys>` opcional para forçar o remetente a recriar a sessão X3DH */
+  keys?: RetryReceiptKeysBundle
+}
+
+/**
+ * Constrói a stanza `<receipt type="retry">` oficial do WhatsApp Web Multi-Device
+ * solicitando ao remetente o reenvio de uma mensagem que falhou na decriptação Signal (`CIPHERTEXT`).
+ *
+ * Inclui os filhos obrigatórios `<retry>` e `<registration>`, além de `<keys>` (com nova one-time PreKey,
+ * `identity` e `skey`) quando fornecido em `options.keys`.
+ *
+ * Retorna `null` para newsletters (`@newsletter`) ou stanzas sem `id`/`from`.
+ */
+export function buildRetryReceiptNode(
+  node: BinaryNode,
+  options: BuildRetryReceiptOptions
+): BinaryNode | null {
+  const id = asNonEmptyAttr(node.attrs.id)
+  const to = asNonEmptyString(node.attrs.from)
+  if (!id || !to || to.endsWith('@newsletter')) {
+    return null
+  }
+
+  const attrs: BinaryNodeAttributes = {
+    to,
+    id,
+    type: 'retry',
+  }
+
+  const participant = asNonEmptyString(node.attrs.participant)
+  if (participant) {
+    attrs.participant = participant
+  }
+
+  const recipient = asNonEmptyString(node.attrs.recipient)
+  if (recipient) {
+    attrs.recipient = recipient
+  }
+
+  const retryTimestamp = asNonEmptyAttr(node.attrs.t) ?? String(Math.floor(Date.now() / 1000))
+
+  const children: BinaryNode[] = [
+    BinaryProtocol.createNode('retry', {
+      v: '1',
+      id,
+      t: retryTimestamp,
+      count: String(options.retryCount),
+    }),
+    BinaryProtocol.createNode('registration', {}, encodeBigEndian(options.registrationId, 4)),
+  ]
+
+  if (options.keys) {
+    children.push(
+      BinaryProtocol.createNode('keys', {}, [
+        BinaryProtocol.createNode('type', {}, new Uint8Array([DJB_KEY_PREFIX])),
+        BinaryProtocol.createNode('identity', {}, options.keys.identityKey),
+        BinaryProtocol.createNode('key', {}, [
+          BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.preKey.keyId, 3)),
+          BinaryProtocol.createNode('value', {}, options.keys.preKey.public),
+        ]),
+        BinaryProtocol.createNode('skey', {}, [
+          BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.signedPreKey.keyId, 3)),
+          BinaryProtocol.createNode('value', {}, options.keys.signedPreKey.public),
+          BinaryProtocol.createNode('signature', {}, options.keys.signedPreKey.signature),
+        ]),
+      ])
+    )
+  }
+
+  return BinaryProtocol.createNode('receipt', attrs, children)
 }
