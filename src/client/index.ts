@@ -12,6 +12,7 @@ import { CryptoEngine, bytesToCrockford } from '../crypto/index.js'
 import {
   SignalEngine,
   DJB_KEY_PREFIX,
+  encodeSenderKeyDistributionMessage,
   padRandomMax16,
   type LIDPNPair,
   type RemotePreKeyBundle,
@@ -68,15 +69,19 @@ import {
   createGroupMetadataQueryNode,
   createOnWhatsAppQueryNode,
   createProfilePictureQueryNode,
+  createUSyncDevicesQueryNode,
   extractGroupMetadata,
+  normalizeDeviceJid,
   normalizeUserJid,
   parseOnWhatsAppResponse,
   parseProfilePictureResponse,
+  parseUSyncDevicesResponse,
   type GroupMetadata,
   type OnWhatsAppResult,
 } from './queries.js'
 import { SafeMessageQueue, PresenceSimulator, type PresenceType } from '../safety/index.js'
 import type {
+  ADVSignedDeviceIdentity,
   SocketConfig,
   AuthenticationState,
   AuthenticationCreds,
@@ -150,6 +155,8 @@ const WA_ADV_DEVICE_SIG_PREFIX = new Uint8Array([6, 1])
 const WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX = new Uint8Array([6, 5])
 const DEFAULT_MAX_MSG_RETRY_COUNT = 5
 const MSG_RETRY_TTL_MS = 5 * 60 * 1000
+const USER_DEVICES_CACHE_TTL_MS = 5 * 60 * 1000
+const GROUP_METADATA_CACHE_TTL_MS = 5 * 60 * 1000
 
 function isDuplicateDecryptionError(errorText: string): boolean {
   return (
@@ -176,6 +183,56 @@ function concatUint8Arrays(...arrays: Uint8Array[]): Uint8Array {
     offset += arr.length
   }
   return out
+}
+
+function toUint8Array(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) {
+    return value
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    return new Uint8Array(Buffer.from(value, 'base64'))
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'type' in value &&
+    (value as { type?: unknown }).type === 'Buffer' &&
+    'data' in value &&
+    Array.isArray((value as { data?: unknown }).data)
+  ) {
+    return new Uint8Array((value as { data: number[] }).data)
+  }
+  return undefined
+}
+
+/**
+ * Codifica `ADVSignedDeviceIdentity` em Protobuf para uso em:
+ * - `<device-identity>` de mensagens com `<enc type="pkmsg">` (`includeSignatureKey = true`, padrão);
+ * - `<pair-device-sign><device-identity>` durante o pareamento (`includeSignatureKey = false`).
+ */
+export function encodeSignedDeviceIdentity(
+  account: ADVSignedDeviceIdentity,
+  includeSignatureKey = true
+): Uint8Array {
+  const details = toUint8Array(account.details)
+  const accountSignatureKey = toUint8Array(account.accountSignatureKey)
+  const accountSignature = toUint8Array(account.accountSignature)
+  const deviceSignature = toUint8Array(account.deviceSignature)
+
+  const writer = protobuf.Writer.create()
+  if (details && details.length > 0) {
+    writer.uint32((1 << 3) | 2).bytes(details)
+  }
+  if (includeSignatureKey && accountSignatureKey && accountSignatureKey.length > 0) {
+    writer.uint32((2 << 3) | 2).bytes(accountSignatureKey)
+  }
+  if (accountSignature && accountSignature.length > 0) {
+    writer.uint32((3 << 3) | 2).bytes(accountSignature)
+  }
+  if (deviceSignature && deviceSignature.length > 0) {
+    writer.uint32((4 << 3) | 2).bytes(deviceSignature)
+  }
+  return new Uint8Array(writer.finish())
 }
 
 function signPairDeviceIdentity(
@@ -268,23 +325,20 @@ function signPairDeviceIdentity(
   )
   const deviceSignature = CryptoEngine.signCurve25519(creds.signedIdentityKey.private, deviceMsg)
 
-  // Codifica ADVSignedDeviceIdentity sem accountSignatureKey (exigido em pair-device-sign)
-  const writer = protobuf.Writer.create()
-  writer.uint32((1 << 3) | 2).bytes(deviceDetails)
-  if (accountSignature.length > 0) {
-    writer.uint32((3 << 3) | 2).bytes(accountSignature)
+  const account = {
+    details: deviceDetails,
+    accountSignatureKey,
+    accountSignature,
+    deviceSignature,
   }
-  writer.uint32((4 << 3) | 2).bytes(deviceSignature)
+
+  // Codifica ADVSignedDeviceIdentity sem accountSignatureKey (exigido em pair-device-sign)
+  const encodedAccount = encodeSignedDeviceIdentity(account, false)
 
   return {
     keyIndex,
-    encodedAccount: writer.finish(),
-    account: {
-      details: deviceDetails,
-      accountSignatureKey,
-      accountSignature,
-      deviceSignature,
-    },
+    encodedAccount,
+    account,
   }
 }
 
@@ -302,6 +356,8 @@ export class WhatsAppClient extends EventEmitter {
   private incomingMessageChain: Promise<void> = Promise.resolve()
   private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
   private msgRetryCounterMap: Map<string, { count: number; expiresAt: number }> = new Map()
+  private userDevicesCache: Map<string, { devices: string[]; expiresAt: number }> = new Map()
+  private groupMetadataCache: Map<string, { metadata: GroupMetadata; expiresAt: number }> = new Map()
   private qrTimer: NodeJS.Timeout | null = null
 
   /**
@@ -371,6 +427,8 @@ export class WhatsAppClient extends EventEmitter {
     this.signal = new SignalEngine(auth.keys, auth.creds)
     this.processedMessageIds.clear()
     this.msgRetryCounterMap.clear()
+    this.userDevicesCache.clear()
+    this.groupMetadataCache.clear()
     this.socket.setAuthState(auth)
   }
 
@@ -995,6 +1053,16 @@ export class WhatsAppClient extends EventEmitter {
     try {
       const notifType = String(node.attrs.type ?? '')
 
+      if (notifType === 'devices') {
+        if (typeof node.attrs.from === 'string' && node.attrs.from.length > 0) {
+          this.userDevicesCache.delete(normalizeUserJid(node.attrs.from))
+        }
+        if (typeof node.attrs.participant === 'string' && node.attrs.participant.length > 0) {
+          this.userDevicesCache.delete(normalizeUserJid(node.attrs.participant))
+        }
+        return
+      }
+
       if (notifType === 'w:gp2') {
         const parsed = parseGroupNotificationNode(node)
 
@@ -1006,12 +1074,25 @@ export class WhatsAppClient extends EventEmitter {
         }
 
         if (parsed.groupsUpsert.length > 0) {
+          const expiresAt = Date.now() + GROUP_METADATA_CACHE_TTL_MS
+          for (const meta of parsed.groupsUpsert) {
+            this.groupMetadataCache.set(meta.id, { metadata: meta, expiresAt })
+          }
           this.emit('groups.upsert', parsed.groupsUpsert)
         }
         if (parsed.groupsUpdate.length > 0) {
           this.emit('groups.update', parsed.groupsUpdate)
         }
         for (const pEvent of parsed.participantsUpdates) {
+          this.groupMetadataCache.delete(pEvent.id)
+          if (pEvent.action === 'remove' && this.auth && this.signal) {
+            const senderJid = this.auth.creds.me?.id ?? 'self@s.whatsapp.net'
+            const senderAddr = this.signal.jidToSignalAddress(senderJid)
+            await this.auth.keys.set({
+              'sender-key': { [`${pEvent.id}::${senderAddr}`]: null },
+              'sender-key-memory': { [pEvent.id]: null },
+            })
+          }
           this.emit('group-participants.update', pEvent)
         }
         if (parsed.chatsUpsert.length > 0) {
@@ -1673,8 +1754,25 @@ export class WhatsAppClient extends EventEmitter {
     }
 
     const metadata = extractGroupMetadata(groupNode)
+    this.groupMetadataCache.set(cleanJid, {
+      metadata,
+      expiresAt: Date.now() + GROUP_METADATA_CACHE_TTL_MS,
+    })
     await this.storeGroupParticipantLidMappings(metadata)
     return metadata
+  }
+
+  /**
+   * Obtém metadados do grupo a partir do cache (TTL de 5 min) ou consulta `groupMetadata(jid)`.
+   *
+   * @internal
+   */
+  private async getCachedGroupMetadata(groupJid: string): Promise<GroupMetadata> {
+    const cached = this.groupMetadataCache.get(groupJid)
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.metadata
+    }
+    return this.groupMetadata(groupJid)
   }
 
   /**
@@ -1694,9 +1792,11 @@ export class WhatsAppClient extends EventEmitter {
       : BinaryProtocol.getChildrenNodes(response, 'group')
 
     const result: Record<string, GroupMetadata> = {}
+    const expiresAt = Date.now() + GROUP_METADATA_CACHE_TTL_MS
     for (const groupNode of groupNodes) {
       const metadata = extractGroupMetadata(groupNode)
       result[metadata.id] = metadata
+      this.groupMetadataCache.set(metadata.id, { metadata, expiresAt })
       await this.storeGroupParticipantLidMappings(metadata)
     }
 
@@ -1960,26 +2060,77 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
-   * Consulta o bundle público X3DH (`PreKeyBundle`) de um destinatário nos servidores do WhatsApp
-   * para estabelecer uma nova sessão Signal 1:1 (`pkmsg`).
+   * Consulta via IQ USync (`<devices version="2"/>`) todos os dispositivos vinculados
+   * (celular principal + aparelhos Web/Desktop) para uma lista de JIDs de usuários,
+   * com cache em memória de 5 minutos.
+   *
+   * @param jids - Lista de JIDs de usuários (com ou sem sufixo `:device`).
+   * @param useCache - Quando `true` (padrão), reaproveita o cache em memória ainda válido.
+   * @param timeoutMs - Timeout opcional da consulta IQ em milissegundos.
+   * @returns Lista deduplicada de JIDs de dispositivos normalizados (ex.: `5511...@s.whatsapp.net`, `5511...:12@s.whatsapp.net`).
    */
-  async fetchPreKeyBundle(jid: string): Promise<RemotePreKeyBundle> {
-    const queryNode = BinaryProtocol.createNode(
-      'iq',
-      {
-        to: 's.whatsapp.net',
-        type: 'get',
-        xmlns: 'encrypt',
-        id: `prekey-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-      },
-      [BinaryProtocol.createNode('key', {}, [BinaryProtocol.createNode('user', { jid })])]
+  async getUSyncDevices(
+    jids: string[],
+    useCache = true,
+    timeoutMs?: number
+  ): Promise<string[]> {
+    const uniqueUsers = Array.from(
+      new Set(
+        jids
+          .filter((j) => typeof j === 'string' && j.trim().length > 0)
+          .map((j) => normalizeUserJid(j))
+          .filter((j) => !j.endsWith('@g.us') && !j.endsWith('@broadcast') && !j.endsWith('@newsletter'))
+      )
     )
+    if (uniqueUsers.length === 0) {
+      return []
+    }
 
-    const response = await this.socket.query(queryNode)
-    const listNode = BinaryProtocol.getChildNode(response, 'list')
-    const userNode = listNode ? BinaryProtocol.getChildNode(listNode, 'user') : undefined
-    if (!userNode) {
-      throw new Error(`Failed to fetch PreKey bundle for ${jid}: missing <user> node`)
+    const now = Date.now()
+    const deviceResults: string[] = []
+    const toFetch: string[] = []
+
+    for (const userJid of uniqueUsers) {
+      const cached = useCache ? this.userDevicesCache.get(userJid) : undefined
+      if (cached && cached.expiresAt > now) {
+        for (const dev of cached.devices) {
+          if (!deviceResults.includes(dev)) {
+            deviceResults.push(dev)
+          }
+        }
+      } else {
+        toFetch.push(userJid)
+      }
+    }
+
+    if (toFetch.length > 0) {
+      const queryNode = createUSyncDevicesQueryNode(toFetch)
+      const response = await this.socket.query(queryNode, timeoutMs)
+      const parsedMap = parseUSyncDevicesResponse(response)
+      const expiresAt = Date.now() + USER_DEVICES_CACHE_TTL_MS
+
+      for (const userJid of toFetch) {
+        const fetchedDevices = parsedMap[userJid] ?? [userJid]
+        this.userDevicesCache.set(userJid, { devices: fetchedDevices, expiresAt })
+        for (const dev of fetchedDevices) {
+          if (!deviceResults.includes(dev)) {
+            deviceResults.push(dev)
+          }
+        }
+      }
+    }
+
+    return deviceResults
+  }
+
+  /**
+   * Extrai um `RemotePreKeyBundle` a partir de um nó `<user>` retornado por `<iq xmlns="encrypt">`.
+   *
+   * @internal
+   */
+  private parsePreKeyBundleUserNode(userNode: BinaryNode): RemotePreKeyBundle | null {
+    if (BinaryProtocol.getChildNode(userNode, 'error')) {
+      return null
     }
 
     const regNode = BinaryProtocol.getChildNode(userNode, 'registration')
@@ -2003,7 +2154,7 @@ export class WhatsAppClient extends EventEmitter {
       skeyValNode?.content instanceof Uint8Array ? skeyValNode.content : undefined
 
     if (!identityKey || !signedPreKeyPublic) {
-      throw new Error(`Invalid PreKey bundle for ${jid}: missing identity or signedPreKey`)
+      return null
     }
 
     const preKeyIdNode = keyNode ? BinaryProtocol.getChildNode(keyNode, 'id') : undefined
@@ -2031,6 +2182,189 @@ export class WhatsAppClient extends EventEmitter {
       },
       ...(oneTimePreKey ? { preKey: oneTimePreKey } : {}),
     }
+  }
+
+  /**
+   * Consulta os bundles públicos X3DH (`PreKeyBundle`) de múltiplos dispositivos em uma única
+   * stanza IQ `<iq type="get" xmlns="encrypt"><key><user jid="..."/>...</key></iq>`.
+   *
+   * @param jids - Lista de JIDs de dispositivos cujos PreKeyBundles serão consultados.
+   * @param timeoutMs - Timeout opcional da consulta IQ em milissegundos.
+   * @returns Dicionário indexado por JID normalizado de dispositivo (`normalizeDeviceJid(jid)`).
+   */
+  async fetchPreKeyBundles(
+    jids: string[],
+    timeoutMs?: number
+  ): Promise<Record<string, RemotePreKeyBundle>> {
+    const uniqueJids = Array.from(
+      new Set(
+        jids
+          .filter((j) => typeof j === 'string' && j.trim().length > 0)
+          .map((j) => normalizeDeviceJid(j))
+      )
+    )
+    if (uniqueJids.length === 0) {
+      return {}
+    }
+
+    const queryNode = BinaryProtocol.createNode(
+      'iq',
+      {
+        to: 's.whatsapp.net',
+        type: 'get',
+        xmlns: 'encrypt',
+        id: `prekey-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      },
+      [
+        BinaryProtocol.createNode(
+          'key',
+          {},
+          uniqueJids.map((jid) => BinaryProtocol.createNode('user', { jid }))
+        ),
+      ]
+    )
+
+    const response = await this.socket.query(queryNode, timeoutMs)
+    const listNode = BinaryProtocol.getChildNode(response, 'list')
+    const userNodes = listNode ? BinaryProtocol.getChildrenNodes(listNode, 'user') : []
+
+    const bundles: Record<string, RemotePreKeyBundle> = {}
+    for (const userNode of userNodes) {
+      const rawJid = typeof userNode.attrs.jid === 'string' ? userNode.attrs.jid : ''
+      if (!rawJid) continue
+      const bundle = this.parsePreKeyBundleUserNode(userNode)
+      if (!bundle) continue
+      const normalized = normalizeDeviceJid(rawJid)
+      bundles[normalized] = bundle
+      if (rawJid !== normalized) {
+        bundles[rawJid] = bundle
+      }
+    }
+
+    return bundles
+  }
+
+  /**
+   * Consulta o bundle público X3DH (`PreKeyBundle`) de um destinatário nos servidores do WhatsApp
+   * para estabelecer uma nova sessão Signal 1:1 (`pkmsg`).
+   */
+  async fetchPreKeyBundle(jid: string): Promise<RemotePreKeyBundle> {
+    const queryNode = BinaryProtocol.createNode(
+      'iq',
+      {
+        to: 's.whatsapp.net',
+        type: 'get',
+        xmlns: 'encrypt',
+        id: `prekey-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      },
+      [BinaryProtocol.createNode('key', {}, [BinaryProtocol.createNode('user', { jid })])]
+    )
+
+    const response = await this.socket.query(queryNode)
+    const listNode = BinaryProtocol.getChildNode(response, 'list')
+    const userNode = listNode ? BinaryProtocol.getChildNode(listNode, 'user') : undefined
+    if (!userNode) {
+      throw new Error(`Failed to fetch PreKey bundle for ${jid}: missing <user> node`)
+    }
+
+    const bundle = this.parsePreKeyBundleUserNode(userNode)
+    if (!bundle) {
+      throw new Error(`Invalid PreKey bundle for ${jid}: missing identity or signedPreKey`)
+    }
+    return bundle
+  }
+
+  /**
+   * Verifica se um JID de dispositivo corresponde exatamente ao dispositivo local conectado (`creds.me.id` ou `creds.me.lid`).
+   *
+   * @internal
+   */
+  private isOwnCurrentDevice(deviceJid: string): boolean {
+    const normalized = normalizeDeviceJid(deviceJid)
+    const meId = this.auth?.creds.me?.id
+    if (meId && normalizeDeviceJid(meId) === normalized) {
+      return true
+    }
+    const meLid = this.auth?.creds.me?.lid
+    if (meLid && normalizeDeviceJid(meLid) === normalized) {
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Cifra payloads individuais para uma lista de dispositivos alvo (buscando PreKeyBundles em lote
+   * para os dispositivos que ainda não possuem sessão Signal ativa), retornando os nós `<to jid="..."><enc .../></to>`.
+   *
+   * @internal
+   */
+  private async encryptForDevices(
+    entries: Array<{ jid: string; payload: Uint8Array; mediatype?: string }>,
+    preloadedBundles: Record<string, RemotePreKeyBundle> = {}
+  ): Promise<{ toNodes: BinaryNode[]; hasPkmsg: boolean; encryptedJids: string[] }> {
+    if (!this.signal || entries.length === 0) {
+      return { toNodes: [], hasPkmsg: false, encryptedJids: [] }
+    }
+
+    const missingSessionJids: string[] = []
+    for (const entry of entries) {
+      const canonical = normalizeDeviceJid(entry.jid)
+      const addr = this.signal.jidToSignalAddress(canonical)
+      const existing = await this.signal.getSession(addr)
+      if (!existing && !preloadedBundles[canonical] && !preloadedBundles[entry.jid]) {
+        if (!missingSessionJids.includes(canonical)) {
+          missingSessionJids.push(canonical)
+        }
+      }
+    }
+
+    const fetchedBundles =
+      missingSessionJids.length > 0 ? await this.fetchPreKeyBundles(missingSessionJids) : {}
+
+    const toNodes: BinaryNode[] = []
+    const encryptedJids: string[] = []
+    let hasPkmsg = false
+
+    for (const entry of entries) {
+      const canonical = normalizeDeviceJid(entry.jid)
+      const addr = this.signal.jidToSignalAddress(canonical)
+      const existing = await this.signal.getSession(addr)
+      const bundle = existing
+        ? undefined
+        : (preloadedBundles[canonical] ??
+          preloadedBundles[entry.jid] ??
+          fetchedBundles[canonical] ??
+          fetchedBundles[entry.jid])
+
+      if (!existing && !bundle) {
+        continue
+      }
+
+      const encrypted = await this.signal.encryptMessage(
+        canonical,
+        entry.payload,
+        bundle,
+        this.auth?.creds
+      )
+      if (encrypted.type === 'pkmsg') {
+        hasPkmsg = true
+      }
+
+      const encAttrs: Record<string, string | number | undefined> = {
+        v: '2',
+        type: encrypted.type,
+        ...(entry.mediatype ? { mediatype: entry.mediatype } : {}),
+      }
+
+      toNodes.push(
+        BinaryProtocol.createNode('to', { jid: canonical }, [
+          BinaryProtocol.createNode('enc', encAttrs, encrypted.ciphertext),
+        ])
+      )
+      encryptedJids.push(canonical)
+    }
+
+    return { toNodes, hasPkmsg, encryptedJids }
   }
 
   /**
@@ -2125,43 +2459,199 @@ export class WhatsAppClient extends EventEmitter {
       }
     )
 
-    // 3. Serializa Protobuf + aplica padding WhatsApp + cifra via Signal E2EE
+    // 3. Serializa Protobuf + aplica padding WhatsApp + fan-out Multi-Device Signal E2EE
     const protoBytes = encodeWAMessage(protoMessage)
     const paddedPlaintext = padRandomMax16(protoBytes)
 
-    let encType: 'pkmsg' | 'msg' | 'skmsg'
-    let ciphertext: Uint8Array
+    const messageChildren: BinaryNode[] = []
+    let shouldIncludeDeviceIdentity = false
 
     if (jid.endsWith('@g.us')) {
       const senderJid = this.auth?.creds.me?.id ?? 'self@s.whatsapp.net'
-      const existingGroupKey = await this.signal.getGroupSenderKey(jid, senderJid)
-      if (!existingGroupKey) {
-        await this.signal.createSenderKeyDistribution(jid, senderJid)
-      }
-      encType = 'skmsg'
-      ciphertext = await this.signal.encryptSenderKeyMessage(jid, senderJid, paddedPlaintext)
-    } else {
-      const address = this.signal.jidToSignalAddress(jid)
-      const existingSession = await this.signal.getSession(address)
-      const remoteBundle = existingSession
-        ? undefined
-        : (options.remoteBundle ?? (await this.fetchPreKeyBundle(jid)))
+      let senderKeyState = await this.signal.getGroupSenderKey(jid, senderJid)
+      let distributionBytes: Uint8Array
+      let senderKeyMemory: Record<string, boolean>
 
-      const encryptedSignal = await this.signal.encryptMessage(
+      if (!senderKeyState) {
+        const created = await this.signal.createSenderKeyDistribution(jid, senderJid)
+        senderKeyState = created.state
+        distributionBytes = created.distributionMessage
+        senderKeyMemory = {}
+      } else {
+        // Re-codifica a SenderKeyDistributionMessage no estado atual ANTES de encryptSenderKeyMessage avançar a iteração
+        distributionBytes = encodeSenderKeyDistributionMessage({
+          id: senderKeyState.keyId,
+          iteration: senderKeyState.iteration,
+          chainKey: senderKeyState.chainKey,
+          signingKey: senderKeyState.signingPublicKey,
+        })
+        const memRecord = this.auth
+          ? await this.auth.keys.get<Record<string, boolean>>('sender-key-memory', [jid])
+          : {}
+        senderKeyMemory = { ...(memRecord[jid] ?? {}) }
+      }
+
+      const skmsgCiphertext = await this.signal.encryptSenderKeyMessage(
         jid,
-        paddedPlaintext,
-        remoteBundle,
-        this.auth?.creds
+        senderJid,
+        paddedPlaintext
       )
-      encType = encryptedSignal.type
-      ciphertext = encryptedSignal.ciphertext
+
+      // Descobre participantes do grupo e seus dispositivos Multi-Device para distribuir a SenderKey pendente
+      const metadata = await this.getCachedGroupMetadata(jid)
+      const participantUserJids = metadata.participants.map((p) => normalizeUserJid(p.id))
+      const meBaseJid = this.auth?.creds.me?.id ? normalizeUserJid(this.auth.creds.me.id) : undefined
+      if (meBaseJid && !participantUserJids.includes(meBaseJid)) {
+        participantUserJids.push(meBaseJid)
+      }
+
+      const allGroupDevices = (await this.getUSyncDevices(participantUserJids)).filter(
+        (devJid) => !this.isOwnCurrentDevice(devJid)
+      )
+      const devicesNeedingSenderKey = allGroupDevices.filter((devJid) => !senderKeyMemory[devJid])
+
+      if (devicesNeedingSenderKey.length > 0) {
+        const skdmPayload = padRandomMax16(
+          encodeWAMessage({
+            senderKeyDistributionMessage: {
+              groupId: jid,
+              axolotlSenderKeyDistributionMessage: distributionBytes,
+            },
+          })
+        )
+
+        const { toNodes, hasPkmsg, encryptedJids } = await this.encryptForDevices(
+          devicesNeedingSenderKey.map((devJid) => ({
+            jid: devJid,
+            payload: skdmPayload,
+          }))
+        )
+
+        if (hasPkmsg) {
+          shouldIncludeDeviceIdentity = true
+        }
+        if (toNodes.length > 0) {
+          messageChildren.push(BinaryProtocol.createNode('participants', {}, toNodes))
+        }
+        if (encryptedJids.length > 0 && this.auth) {
+          for (const encJid of encryptedJids) {
+            senderKeyMemory[encJid] = true
+          }
+          await this.auth.keys.set({
+            'sender-key-memory': {
+              [jid]: senderKeyMemory,
+            },
+          })
+        }
+      }
+
+      const skEncAttrs: Record<string, string | number | undefined> = {
+        v: '2',
+        type: 'skmsg',
+        ...(mediaTypeAttr ? { mediatype: mediaTypeAttr } : {}),
+      }
+      messageChildren.push(BinaryProtocol.createNode('enc', skEncAttrs, skmsgCiphertext))
+    } else {
+      const destBaseJid = normalizeUserJid(jid)
+      const destCanonicalJid = normalizeDeviceJid(jid)
+      const meId = this.auth?.creds.me?.id
+      const meLid = this.auth?.creds.me?.lid
+      const meBaseJid = meId ? normalizeUserJid(meId) : undefined
+      const meLidBaseJid = meLid ? normalizeUserJid(meLid) : undefined
+      const isSelfChat = Boolean(
+        (meBaseJid && destBaseJid === meBaseJid) || (meLidBaseJid && destBaseJid === meLidBaseJid)
+      )
+
+      const recipientDevices: string[] = []
+      const ownOtherDevices: string[] = []
+      const preloadedBundles: Record<string, RemotePreKeyBundle> = {}
+
+      if (options.remoteBundle) {
+        preloadedBundles[destCanonicalJid] = options.remoteBundle
+        if (isSelfChat) {
+          if (!this.isOwnCurrentDevice(destCanonicalJid)) {
+            ownOtherDevices.push(destCanonicalJid)
+          }
+        } else {
+          recipientDevices.push(destCanonicalJid)
+        }
+      } else {
+        const queryJids = isSelfChat
+          ? [destBaseJid]
+          : [destBaseJid, ...(meBaseJid ? [meBaseJid] : [])]
+        const discoveredDevices = await this.getUSyncDevices(queryJids)
+
+        for (const rawDev of discoveredDevices) {
+          const dev = normalizeDeviceJid(rawDev)
+          if (this.isOwnCurrentDevice(dev)) {
+            continue
+          }
+          const devBase = normalizeUserJid(dev)
+          if (isSelfChat) {
+            if (!ownOtherDevices.includes(dev)) {
+              ownOtherDevices.push(dev)
+            }
+          } else if (devBase === destBaseJid) {
+            if (!recipientDevices.includes(dev)) {
+              recipientDevices.push(dev)
+            }
+          } else if (
+            (meBaseJid && devBase === meBaseJid) ||
+            (meLidBaseJid && devBase === meLidBaseJid)
+          ) {
+            if (!ownOtherDevices.includes(dev)) {
+              ownOtherDevices.push(dev)
+            }
+          }
+        }
+
+        if (!isSelfChat && recipientDevices.length === 0) {
+          recipientDevices.push(destCanonicalJid)
+        }
+      }
+
+      const devicePayloads: Array<{ jid: string; payload: Uint8Array; mediatype?: string }> = []
+      for (const devJid of recipientDevices) {
+        devicePayloads.push({
+          jid: devJid,
+          payload: paddedPlaintext,
+          mediatype: mediaTypeAttr,
+        })
+      }
+
+      if (ownOtherDevices.length > 0) {
+        const paddedDeviceSent = padRandomMax16(
+          encodeWAMessage({
+            deviceSentMessage: {
+              destinationJid: jid,
+              message: protoMessage,
+            },
+          })
+        )
+        for (const ownDevJid of ownOtherDevices) {
+          devicePayloads.push({
+            jid: ownDevJid,
+            payload: paddedDeviceSent,
+            mediatype: mediaTypeAttr,
+          })
+        }
+      }
+
+      const { toNodes, hasPkmsg } = await this.encryptForDevices(devicePayloads, preloadedBundles)
+      if (toNodes.length === 0) {
+        throw new Error(`Failed to encrypt message for ${jid}: no valid target device sessions or PreKeyBundles`)
+      }
+
+      shouldIncludeDeviceIdentity = hasPkmsg
+      messageChildren.push(BinaryProtocol.createNode('participants', {}, toNodes))
     }
 
-    // 4. Monta e envia a stanza WABinary `<message><enc v="2" type="..." /></message>`
-    const encAttrs: Record<string, string | number | undefined> = {
-      v: '2',
-      type: encType,
-      ...(mediaTypeAttr ? { mediatype: mediaTypeAttr } : {}),
+    // 4. Anexa `<device-identity>` sempre que houver qualquer `<enc type="pkmsg">` (nova sessão X3DH)
+    if (shouldIncludeDeviceIdentity && this.auth?.creds.account) {
+      const encodedIdentity = encodeSignedDeviceIdentity(this.auth.creds.account, true)
+      if (encodedIdentity.length > 0) {
+        messageChildren.push(BinaryProtocol.createNode('device-identity', {}, encodedIdentity))
+      }
     }
 
     const messageNode = BinaryProtocol.createNode(
@@ -2170,9 +2660,9 @@ export class WhatsAppClient extends EventEmitter {
         id: messageId,
         to: jid,
         type: stanzaType,
-        t: messageTimestamp,
+        t: String(messageTimestamp),
       },
-      [BinaryProtocol.createNode('enc', encAttrs, ciphertext)]
+      messageChildren
     )
 
     this.socket.sendNode(messageNode)
@@ -2262,6 +2752,8 @@ export class WhatsAppClient extends EventEmitter {
       this.isLoggingOut = false
       this.processedMessageIds.clear()
       this.msgRetryCounterMap.clear()
+      this.userDevicesCache.clear()
+      this.groupMetadataCache.clear()
       const logoutError = new DisconnectError(
         DisconnectReason.loggedOut,
         msg || 'Intentional Logout',
@@ -2378,8 +2870,11 @@ export {
 } from './events.js'
 export {
   normalizeUserJid,
+  normalizeDeviceJid,
   createOnWhatsAppQueryNode,
   parseOnWhatsAppResponse,
+  createUSyncDevicesQueryNode,
+  parseUSyncDevicesResponse,
   createProfilePictureQueryNode,
   parseProfilePictureResponse,
   extractGroupMetadata,

@@ -86,6 +86,120 @@ export function normalizeUserJid(jid: string): string {
 }
 
 /**
+ * Normaliza um JID de dispositivo preservando o índice `:device` quando > 0 e removendo `:0`
+ * (ex.: `5511999999999:0@s.whatsapp.net` -> `5511999999999@s.whatsapp.net`,
+ * `5511999999999:12@s.whatsapp.net` -> `5511999999999:12@s.whatsapp.net`).
+ */
+export function normalizeDeviceJid(jid: string): string {
+  const trimmed = jid.trim()
+  if (!trimmed.includes('@')) {
+    return normalizeUserJid(trimmed)
+  }
+  const [userPart = '', rawServer = ''] = trimmed.split('@')
+  if (rawServer === 'g.us' || rawServer === 'broadcast' || rawServer === 'newsletter') {
+    return `${userPart}@${rawServer}`
+  }
+  const [user = '', deviceStr] = userPart.split(':')
+  const server = rawServer === 'c.us' ? 's.whatsapp.net' : rawServer
+  const deviceNum = deviceStr !== undefined && deviceStr.length > 0 ? Number.parseInt(deviceStr, 10) : 0
+  if (!Number.isFinite(deviceNum) || deviceNum <= 0) {
+    return `${user}@${server}`
+  }
+  return `${user}:${deviceNum}@${server}`
+}
+
+/**
+ * Constrói a stanza USync `<iq xmlns="usync">` com `<devices version="2"/>` para descobrir
+ * todos os dispositivos vinculados (celular principal + Web/Desktop) de uma lista de usuários.
+ */
+export function createUSyncDevicesQueryNode(jids: string[], id?: string): BinaryNode {
+  const uniqueUsers = Array.from(
+    new Set(
+      jids
+        .filter((j) => typeof j === 'string' && j.trim().length > 0)
+        .map((j) => normalizeUserJid(j))
+        .filter((j) => !j.endsWith('@g.us') && !j.endsWith('@broadcast') && !j.endsWith('@newsletter'))
+    )
+  )
+
+  return BinaryProtocol.createNode(
+    'iq',
+    {
+      to: 's.whatsapp.net',
+      type: 'get',
+      xmlns: 'usync',
+      id: id ?? `usync-dev-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    },
+    [
+      BinaryProtocol.createNode(
+        'usync',
+        {
+          sid: `${Date.now()}`,
+          mode: 'query',
+          last: 'true',
+          index: '0',
+          context: 'message',
+        },
+        [
+          BinaryProtocol.createNode('query', {}, [
+            BinaryProtocol.createNode('devices', { version: '2' }),
+          ]),
+          BinaryProtocol.createNode(
+            'list',
+            {},
+            uniqueUsers.map((jid) => BinaryProtocol.createNode('user', { jid }))
+          ),
+        ]
+      ),
+    ]
+  )
+}
+
+/**
+ * Extrai o mapa `{ [normalizedUserJid]: deviceJids[] }` da resposta IQ `usync` `<devices version="2"/>`.
+ */
+export function parseUSyncDevicesResponse(iqNode: BinaryNode): Record<string, string[]> {
+  const result: Record<string, string[]> = {}
+  const usyncNode = BinaryProtocol.getChildNode(iqNode, 'usync')
+  const listNode = usyncNode ? BinaryProtocol.getChildNode(usyncNode, 'list') : undefined
+  if (!listNode) return result
+
+  const users = BinaryProtocol.getChildrenNodes(listNode, 'user')
+  for (const userNode of users) {
+    const rawJid = typeof userNode.attrs.jid === 'string' ? userNode.attrs.jid : ''
+    if (!rawJid) continue
+
+    const userJid = normalizeUserJid(rawJid)
+    const [user = '', server = 's.whatsapp.net'] = userJid.split('@')
+    if (!user) continue
+
+    const devicesNode = BinaryProtocol.getChildNode(userNode, 'devices')
+    const deviceListNode = devicesNode ? BinaryProtocol.getChildNode(devicesNode, 'device-list') : undefined
+
+    const deviceJids: string[] = []
+    if (deviceListNode) {
+      const deviceNodes = BinaryProtocol.getChildrenNodes(deviceListNode, 'device')
+      for (const dev of deviceNodes) {
+        const rawDevId = dev.attrs.id
+        const devId = rawDevId !== undefined ? Number.parseInt(String(rawDevId), 10) : Number.NaN
+        if (!Number.isFinite(devId) || devId < 0) continue
+
+        const fullJid = devId === 0 ? `${user}@${server}` : `${user}:${devId}@${server}`
+        if (!deviceJids.includes(fullJid)) {
+          deviceJids.push(fullJid)
+        }
+      }
+    } else if (!BinaryProtocol.getChildNode(userNode, 'error')) {
+      deviceJids.push(userJid)
+    }
+
+    result[userJid] = deviceJids
+  }
+
+  return result
+}
+
+/**
  * Constrói a stanza USync `<iq xmlns="usync">` para verificar se números existem no WhatsApp.
  */
 export function createOnWhatsAppQueryNode(

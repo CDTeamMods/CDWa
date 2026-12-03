@@ -25,6 +25,18 @@ export interface SignedKeyPair extends KeyPair {
 }
 
 /**
+ * Identidade assinada do dispositivo vinculado (`ADVSignedDeviceIdentity`),
+ * recebida em `pair-success` e anexada como `<device-identity>` em stanzas `<enc type="pkmsg">`.
+ */
+export interface ADVSignedDeviceIdentity {
+  details?: Uint8Array
+  accountSignatureKey?: Uint8Array
+  accountSignature?: Uint8Array
+  deviceSignature?: Uint8Array
+  [key: string]: unknown
+}
+
+/**
  * Credenciais completas de autenticação para a sessão Multi-Device.
  */
 export interface AuthenticationCreds {
@@ -50,8 +62,8 @@ export interface AuthenticationCreds {
   registered: boolean
   /** Código de pareamento de 8 dígitos gerado via `requestPairingCode(phoneNumber)` */
   pairingCode?: string
-  /** Metadados da conta associada */
-  account?: Record<string, unknown>
+  /** Metadados da conta associada (`ADVSignedDeviceIdentity`) */
+  account?: ADVSignedDeviceIdentity
   /** Identidades de dispositivos vinculados */
   signalIdentities?: Array<unknown>
   /** Identificador de estado do AppState */

@@ -2,10 +2,12 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { promises as fs } from 'fs'
 import os from 'os'
 import path from 'path'
+import protobuf from 'protobufjs'
 import makeWASocket, {
   useSecureAuthState,
   BinaryProtocol,
   CryptoEngine,
+  encodeSignedDeviceIdentity,
   uploadEncryptedMediaToMeta,
   type BinaryNode,
   type MessagesUpsertEvent,
@@ -38,6 +40,37 @@ function encodeBigEndian(value: number, byteLength: number): Uint8Array {
   return buf
 }
 
+function getParticipantEncNode(messageNode: BinaryNode, targetJid: string): BinaryNode | undefined {
+  const participantsNode = BinaryProtocol.getChildNode(messageNode, 'participants')
+  if (!participantsNode) return undefined
+  const toNode = BinaryProtocol.getChildrenNodes(participantsNode, 'to').find(
+    (n) => n.attrs.jid === targetJid
+  )
+  return toNode ? BinaryProtocol.getChildNode(toNode, 'enc') : undefined
+}
+
+function buildUsyncDevicesResult(iqId: string, users: Array<{ jid: string; devices: number[] }>): BinaryNode {
+  return BinaryProtocol.createNode('iq', { id: iqId, type: 'result', from: 's.whatsapp.net' }, [
+    BinaryProtocol.createNode('usync', { mode: 'query', last: 'true', index: '0' }, [
+      BinaryProtocol.createNode(
+        'list',
+        {},
+        users.map((u) =>
+          BinaryProtocol.createNode('user', { jid: u.jid }, [
+            BinaryProtocol.createNode('devices', {}, [
+              BinaryProtocol.createNode(
+                'device-list',
+                {},
+                u.devices.map((devId) => BinaryProtocol.createNode('device', { id: String(devId) }))
+              ),
+            ]),
+          ])
+        )
+      ),
+    ]),
+  ])
+}
+
 describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', () => {
   it('deve buscar PreKeyBundle via IQ, cifrar Protobuf com linkPreview via Signal E2EE e ser decriptado ponta-a-ponta pelo destinatário', async () => {
     const aliceDir = await createTempDir()
@@ -65,8 +98,21 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
 
     const sentMessageNodes: BinaryNode[] = []
 
-    // Intercepta `sendNode` de Alice: responde automaticamente ao `<iq xmlns="encrypt">` com o PreKeyBundle de Bob
+    // Intercepta `sendNode` de Alice: responde automaticamente ao `<iq xmlns="usync">` e `<iq xmlns="encrypt">`
     vi.spyOn(aliceSock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        queueMicrotask(() => {
+          aliceSock.socket.emit(
+            'node',
+            buildUsyncDevicesResult(String(node.attrs.id), [
+              { jid: bobJid, devices: [0] },
+              { jid: aliceJid, devices: [0] },
+            ])
+          )
+        })
+        return
+      }
+
       if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
         queueMicrotask(() => {
           aliceSock.socket.emit(
@@ -131,21 +177,25 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     expect(sent.messageTimestamp).toBe(1733001000)
     expect(sent.message.extendedTextMessage?.title).toBe('CDWA Oficial')
 
-    // Verifica stanza E2EE enviada (<enc v="2" type="pkmsg">)
+    // Verifica stanza E2EE enviada (<participants><to jid={bobJid}><enc v="2" type="pkmsg"/></to></participants>)
     expect(sentMessageNodes).toHaveLength(1)
-    const encNode = BinaryProtocol.getChildNode(sentMessageNodes[0]!, 'enc')
+    const encNode = getParticipantEncNode(sentMessageNodes[0]!, bobJid)
     expect(encNode?.attrs.v).toBe('2')
     expect(encNode?.attrs.type).toBe('pkmsg')
     expect(encNode?.content).toBeInstanceOf(Uint8Array)
 
-    // Entrega a stanza cifrada diretamente no socket de Bob para provar round-trip E2EE real!
+    // Simula o servidor roteando o `<enc>` do `<to jid={bobJid}>` para o socket de Bob (round-trip E2EE real!)
     const bobReceived = new Promise<MessagesUpsertEvent>((resolve) => {
       bobSock.once('messages.upsert', (e: MessagesUpsertEvent) => resolve(e))
     })
-    bobSock.socket.emit('node', {
-      ...sentMessageNodes[0]!,
-      attrs: { ...sentMessageNodes[0]!.attrs, from: aliceJid, notify: 'Alice' },
-    })
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        { ...sentMessageNodes[0]!.attrs, from: aliceJid, notify: 'Alice' },
+        [encNode!]
+      )
+    )
 
     const upsert = await bobReceived
     expect(upsert.type).toBe('notify')
@@ -163,7 +213,7 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     // Segunda mensagem para o mesmo destinatário deve reutilizar a sessão Double Ratchet (`msg`, sem novo IQ encrypt)
     const sent2 = await aliceSock.sendMessage(bobJid, 'Segunda mensagem na sessão ativa')
     expect(sent2.key.fromMe).toBe(true)
-    const encNode2 = BinaryProtocol.getChildNode(sentMessageNodes[1]!, 'enc')
+    const encNode2 = getParticipantEncNode(sentMessageNodes[1]!, bobJid)
     expect(encNode2?.attrs.type).toBe('msg')
   })
 
@@ -201,6 +251,18 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     const sentMessages: BinaryNode[] = []
 
     vi.spyOn(aliceSock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        queueMicrotask(() => {
+          aliceSock.socket.emit(
+            'node',
+            buildUsyncDevicesResult(String(node.attrs.id), [
+              { jid: bobJid, devices: [0] },
+              { jid: aliceJid, devices: [0] },
+            ])
+          )
+        })
+        return
+      }
       if (node.tag === 'iq' && node.attrs.xmlns === 'w:m') {
         mediaConnCalls++
         queueMicrotask(() => {
@@ -261,7 +323,7 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     expect(uploadedUrls[0]).toContain('https://mmg-test.whatsapp.net/mms/audio/')
     expect(uploadedUrls[0]).toContain('auth=cdn-auth-token-123')
 
-    const audioEnc = BinaryProtocol.getChildNode(sentMessages[0]!, 'enc')
+    const audioEnc = getParticipantEncNode(sentMessages[0]!, bobJid)
     expect(audioEnc?.attrs.mediatype).toBe('ptt')
 
     // 2. Envia Sticker WebP (deve reusar o cache de media_conn!)
@@ -281,15 +343,17 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     expect(stickerRes.message.stickerMessage?.isAnimated).toBe(true)
     expect(uploadedUrls[1]).toContain('https://mmg-test.whatsapp.net/mms/image/')
 
-    const stickerEnc = BinaryProtocol.getChildNode(sentMessages[1]!, 'enc')
+    const stickerEnc = getParticipantEncNode(sentMessages[1]!, bobJid)
     expect(stickerEnc?.attrs.mediatype).toBe('sticker')
 
     // Bob decripta o áudio e a figurinha recebidos ponta-a-ponta
     const bobGotAudio = new Promise<MessagesUpsertEvent>((r) => bobSock.once('messages.upsert', r))
-    bobSock.socket.emit('node', {
-      ...sentMessages[0]!,
-      attrs: { ...sentMessages[0]!.attrs, from: aliceJid },
-    })
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('message', { ...sentMessages[0]!.attrs, from: aliceJid }, [
+        audioEnc!,
+      ])
+    )
     const audioUpsert = await bobGotAudio
     expect(audioUpsert.messages[0]!.message?.audioMessage?.seconds).toBe(18)
     expect(audioUpsert.messages[0]!.message?.audioMessage?.directPath).toBe(
@@ -297,10 +361,12 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     )
 
     const bobGotSticker = new Promise<MessagesUpsertEvent>((r) => bobSock.once('messages.upsert', r))
-    bobSock.socket.emit('node', {
-      ...sentMessages[1]!,
-      attrs: { ...sentMessages[1]!.attrs, from: aliceJid },
-    })
+    bobSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('message', { ...sentMessages[1]!.attrs, from: aliceJid }, [
+        stickerEnc!,
+      ])
+    )
     const stickerUpsert = await bobGotSticker
     expect(stickerUpsert.messages[0]!.message?.stickerMessage?.directPath).toBe(
       '/v/t62.15575-24/sticker123.enc'
@@ -318,9 +384,36 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     await sock.updateCreds({ registered: true, me: { id: '5511999999999@s.whatsapp.net' } })
 
     const sentNodes: BinaryNode[] = []
-    vi.spyOn(sock.socket, 'sendNode').mockImplementation((n: BinaryNode) => sentNodes.push(n))
-
     const groupJid = '120363042000000000@g.us'
+    const selfJid = '5511999999999@s.whatsapp.net'
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((n: BinaryNode) => {
+      if (n.tag === 'iq' && n.attrs.xmlns === 'w:g2') {
+        queueMicrotask(() => {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(n.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('group', { id: groupJid, subject: 'Grupo Teste' }, [
+                BinaryProtocol.createNode('participant', { jid: selfJid }),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+      if (n.tag === 'iq' && n.attrs.xmlns === 'usync') {
+        queueMicrotask(() => {
+          sock.socket.emit(
+            'node',
+            buildUsyncDevicesResult(String(n.attrs.id), [{ jid: selfJid, devices: [0] }])
+          )
+        })
+        return
+      }
+      if (n.tag === 'message') {
+        sentNodes.push(n)
+      }
+    })
+
     const res = await sock.sendMessage(groupJid, { text: 'Olá grupo!' })
 
     expect(res.key).toEqual({
@@ -376,5 +469,178 @@ describe('sendMessage E2EE Signal + Meta CDN Upload + Sticker/LinkPreview/PTT', 
     expect(attempts).toBe(2)
     expect(uploaded.url).toBe('https://good-host.whatsapp.net/v/file.enc')
     expect(uploaded.directPath).toBe('/v/file.enc')
+  })
+
+  it('deve anexar <device-identity> com ADVSignedDeviceIdentity (incluindo accountSignatureKey) quando enviar <enc type="pkmsg"> e omitir em msg/skmsg', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const aliceJid = '5511999999999:7@s.whatsapp.net'
+    const bobJid = '5511888888888@s.whatsapp.net'
+
+    const primaryAccountKey = CryptoEngine.generateKeyPair()
+    const devWriter = protobuf.Writer.create()
+    devWriter.uint32(8).uint32(42)
+    devWriter.uint32(16).uint64(1733000000)
+    devWriter.uint32(24).uint32(7)
+    const deviceDetails = devWriter.finish()
+
+    const accountMsg = Buffer.concat([
+      Buffer.from([6, 0]),
+      Buffer.from(deviceDetails),
+      Buffer.from(aliceAuth.creds.signedIdentityKey.public),
+    ])
+    const accountSignature = CryptoEngine.signCurve25519(primaryAccountKey.private, accountMsg)
+
+    const deviceMsg = Buffer.concat([
+      Buffer.from([6, 1]),
+      Buffer.from(deviceDetails),
+      Buffer.from(aliceAuth.creds.signedIdentityKey.public),
+      Buffer.from(primaryAccountKey.public),
+    ])
+    const deviceSignature = CryptoEngine.signCurve25519(
+      aliceAuth.creds.signedIdentityKey.private,
+      deviceMsg
+    )
+
+    const account = {
+      details: deviceDetails,
+      accountSignatureKey: primaryAccountKey.public,
+      accountSignature,
+      deviceSignature,
+    }
+
+    // Verifica diferença entre includeSignatureKey = true (pkmsg) e false (pair-device-sign)
+    const decodeAdv = (bytes: Uint8Array) => {
+      const reader = protobuf.Reader.create(bytes)
+      const fields: Record<number, Uint8Array> = {}
+      while (reader.pos < reader.len) {
+        const tag = reader.uint32()
+        fields[tag >>> 3] = new Uint8Array(reader.bytes())
+      }
+      return fields
+    }
+
+    const withoutSigKey = decodeAdv(encodeSignedDeviceIdentity(account, false))
+    expect(withoutSigKey[1]).toEqual(new Uint8Array(deviceDetails))
+    expect(withoutSigKey[2]).toBeUndefined()
+    expect(withoutSigKey[3]).toEqual(new Uint8Array(accountSignature))
+    expect(withoutSigKey[4]).toEqual(new Uint8Array(deviceSignature))
+
+    const withSigKey = decodeAdv(encodeSignedDeviceIdentity(account, true))
+    expect(withSigKey[1]).toEqual(new Uint8Array(deviceDetails))
+    expect(withSigKey[2]).toEqual(new Uint8Array(primaryAccountKey.public))
+    expect(withSigKey[3]).toEqual(new Uint8Array(accountSignature))
+    expect(withSigKey[4]).toEqual(new Uint8Array(deviceSignature))
+
+    // Persiste creds.account no disco e recarrega para validar compatibilidade com BufferJSON
+    const aliceInitSock = makeWASocket({ auth: aliceAuth })
+    await aliceInitSock.updateCreds({
+      registered: true,
+      me: { id: aliceJid },
+      account,
+    })
+
+    const reloadedAliceAuth = await useSecureAuthState(aliceDir)
+    const aliceSock = makeWASocket({
+      auth: reloadedAliceAuth,
+      safety: { rateLimit: false, simulateHumanBehavior: false },
+    })
+
+    const sentMessages: BinaryNode[] = []
+    const aliceBaseJid = '5511999999999@s.whatsapp.net'
+    const groupJid = '120363042000000000@g.us'
+    vi.spyOn(aliceSock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        queueMicrotask(() => {
+          aliceSock.socket.emit(
+            'node',
+            buildUsyncDevicesResult(String(node.attrs.id), [
+              { jid: bobJid, devices: [0] },
+              { jid: aliceBaseJid, devices: [7] },
+            ])
+          )
+        })
+        return
+      }
+      if (node.tag === 'iq' && node.attrs.xmlns === 'w:g2') {
+        queueMicrotask(() => {
+          aliceSock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('group', { id: groupJid, subject: 'Grupo DevId' }, [
+                BinaryProtocol.createNode('participant', { jid: aliceBaseJid }),
+                BinaryProtocol.createNode('participant', { jid: bobJid }),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+      if (node.tag === 'message') {
+        sentMessages.push(node)
+      }
+    })
+
+    const bobBundle = {
+      registrationId: bobAuth.creds.registrationId,
+      identityKey: bobAuth.creds.signedIdentityKey.public,
+      signedPreKey: {
+        keyId: bobAuth.creds.signedPreKey.keyId,
+        public: bobAuth.creds.signedPreKey.public,
+      },
+    }
+
+    // 1. Primeira mensagem 1:1 (pkmsg) -> DEVE conter <participants><to><enc type="pkmsg"> e <device-identity> com accountSignatureKey
+    await aliceSock.sendMessage(bobJid, 'Primeira mensagem com device-identity', {
+      remoteBundle: bobBundle,
+    })
+    expect(sentMessages).toHaveLength(1)
+    const pkmsgStanza = sentMessages[0]!
+    expect(getParticipantEncNode(pkmsgStanza, bobJid)?.attrs.type).toBe('pkmsg')
+
+    const devIdNode = BinaryProtocol.getChildNode(pkmsgStanza, 'device-identity')
+    expect(devIdNode).toBeDefined()
+    expect(devIdNode!.attrs).toEqual({})
+    expect(devIdNode!.content).toBeInstanceOf(Uint8Array)
+
+    // Valida round-trip WABinary da stanza completa
+    const decodedStanza = BinaryProtocol.decode(BinaryProtocol.encode(pkmsgStanza))
+    const decodedDevIdNode = BinaryProtocol.getChildNode(decodedStanza, 'device-identity')
+    expect(decodedDevIdNode?.content).toBeInstanceOf(Uint8Array)
+
+    const parsedAdv = decodeAdv(decodedDevIdNode!.content as Uint8Array)
+    expect(parsedAdv[1]).toEqual(new Uint8Array(deviceDetails))
+    expect(parsedAdv[2]).toEqual(new Uint8Array(primaryAccountKey.public))
+    expect(parsedAdv[3]).toEqual(new Uint8Array(accountSignature))
+    expect(parsedAdv[4]).toEqual(new Uint8Array(deviceSignature))
+
+    // Verifica criptograficamente que o destinatário consegue validar a assinatura do dispositivo
+    expect(
+      CryptoEngine.verifyCurve25519(
+        parsedAdv[2]!,
+        Buffer.concat([
+          Buffer.from([6, 0]),
+          Buffer.from(parsedAdv[1]!),
+          Buffer.from(aliceAuth.creds.signedIdentityKey.public),
+        ]),
+        parsedAdv[3]!
+      )
+    ).toBe(true)
+
+    // 2. Segunda mensagem 1:1 (msg, sessão já ativa) -> NÃO deve conter <device-identity>
+    await aliceSock.sendMessage(bobJid, 'Segunda mensagem na mesma sessão')
+    expect(sentMessages).toHaveLength(2)
+    expect(getParticipantEncNode(sentMessages[1]!, bobJid)?.attrs.type).toBe('msg')
+    expect(BinaryProtocol.getChildNode(sentMessages[1]!, 'device-identity')).toBeUndefined()
+
+    // 3. Mensagem de grupo (skmsg + SKDM para Bob já em sessão `msg`, sem `pkmsg`) -> NÃO deve conter <device-identity>
+    await aliceSock.sendMessage(groupJid, 'Mensagem de grupo')
+    expect(sentMessages).toHaveLength(3)
+    expect(BinaryProtocol.getChildNode(sentMessages[2]!, 'enc')?.attrs.type).toBe('skmsg')
+    expect(getParticipantEncNode(sentMessages[2]!, bobJid)?.attrs.type).toBe('msg')
+    expect(BinaryProtocol.getChildNode(sentMessages[2]!, 'device-identity')).toBeUndefined()
   })
 })
