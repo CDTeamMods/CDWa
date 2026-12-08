@@ -3,18 +3,6 @@ name: Manual Release
 on:
   workflow_dispatch:
     inputs:
-      release_type:
-        description: "Tipo de Release (SemVer)"
-        required: true
-        default: "patch"
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
-          - prepatch
-          - preminor
-          - prerelease
       npm_tag:
         description: "NPM Distribution Tag"
         required: true
@@ -50,8 +38,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          registry-url: "https://registry.npmjs.org/"
+          node-version: 24
           cache: "npm"
 
       - name: Install dependencies
@@ -66,33 +53,24 @@ jobs:
       - name: Build package
         run: npm run build
 
-      - name: Configure Git
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Bump version
+      - name: Read version from package.json
         id: versioning
         run: |
-          NEW_VERSION=$(npm version ${{ inputs.release_type }} -m "chore(release): %s [skip ci]")
-          echo "version=${NEW_VERSION}" >> $GITHUB_OUTPUT
-          echo "Nova versão gerada: ${NEW_VERSION}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          TAG_VERSION="v${PKG_VERSION}"
+          echo "version=${TAG_VERSION}" >> $GITHUB_OUTPUT
+          echo "Versão lida do package.json: ${TAG_VERSION}"
 
       - name: Publish to NPM (Dry Run)
         if: ${{ inputs.dry_run }}
         run: |
           echo "Simulando publicação no NPM (Dry-Run ativo)..."
           npm publish --dry-run --access public --tag ${{ inputs.npm_tag }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish to NPM
+      - name: Publish to NPM (OIDC Trusted Publishing)
         if: ${{ !inputs.dry_run }}
         run: |
-          npm publish --access public --tag ${{ inputs.npm_tag }}
-          git push origin HEAD:main --tags
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm publish --provenance --access public --tag ${{ inputs.npm_tag }}
 
       - name: Create GitHub Release
         if: ${{ !inputs.dry_run }}
