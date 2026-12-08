@@ -184,6 +184,12 @@ export function parseUSyncDevicesResponse(iqNode: BinaryNode): Record<string, st
         const devId = rawDevId !== undefined ? Number.parseInt(String(rawDevId), 10) : Number.NaN
         if (!Number.isFinite(devId) || devId < 0) continue
 
+        // Ignora dispositivos hospedados (Cloud API / Hosted: is_hosted="true" ou id="99"),
+        // que causam 400 bad-request quando consultados como :99@s.whatsapp.net em <iq xmlns="encrypt">
+        if (String(dev.attrs.is_hosted) === 'true' || devId === 99) {
+          continue
+        }
+
         const fullJid = devId === 0 ? `${user}@${server}` : `${user}:${devId}@${server}`
         if (!deviceJids.includes(fullJid)) {
           deviceJids.push(fullJid)

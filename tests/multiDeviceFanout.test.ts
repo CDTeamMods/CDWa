@@ -10,6 +10,7 @@ import makeWASocket, {
   encodeBigEndian,
   normalizeDeviceJid,
   normalizeUserJid,
+  parseUSyncDevicesResponse,
   type AuthenticationState,
   type BinaryNode,
   type MessagesUpsertEvent,
@@ -131,9 +132,28 @@ describe('Multi-Device Fan-out with <participants> (1:1 & Groups)', () => {
 
     vi.spyOn(aliceWeb.sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
       if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
-        usyncQueries++
         const usyncNode = BinaryProtocol.getChildNode(node, 'usync')!
         const queryNode = BinaryProtocol.getChildNode(usyncNode, 'query')!
+        if (!BinaryProtocol.getChildNode(queryNode, 'devices')) {
+          // Consulta onWhatsApp (contact + lid): neste teste de fallback PN, retorna sem LID
+          queueMicrotask(() => {
+            aliceWeb.sock.socket.emit(
+              'node',
+              BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+                BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+                  BinaryProtocol.createNode('list', {}, [
+                    BinaryProtocol.createNode('user', { jid: bobPhoneJid }, [
+                      BinaryProtocol.createNode('contact', { type: 'in' }),
+                    ]),
+                  ]),
+                ]),
+              ])
+            )
+          })
+          return
+        }
+
+        usyncQueries++
         expect(BinaryProtocol.getChildNode(queryNode, 'devices')?.attrs.version).toBe('2')
 
         const listNode = BinaryProtocol.getChildNode(usyncNode, 'list')!
@@ -629,5 +649,466 @@ describe('Multi-Device Fan-out with <participants> (1:1 & Groups)', () => {
     const d3 = await alice.sock.getUSyncDevices([bobJid])
     expect(d3).toEqual([bobJid, '5511888888888:19@s.whatsapp.net'])
     expect(usyncCalls).toBe(2)
+  })
+
+  it('deve priorizar meLidBaseJid e resolver destinatário @s.whatsapp.net para @lid (via lidMapping e onWhatsApp) em getUSyncDevices e fetchPreKeyBundles', async () => {
+    const aliceWebPn = '5511999999999:7@s.whatsapp.net'
+    const aliceLidWithDevice = '11111111111111:7@lid'
+    const aliceLidBase = '11111111111111@lid'
+    const aliceLidDesktop = '11111111111111:15@lid'
+
+    const bobPn = '5511888888888@s.whatsapp.net'
+    const bobLidBase = '22222222222222@lid'
+    const bobLidWeb = '22222222222222:12@lid'
+
+    const carolPn = '5511777777777@s.whatsapp.net'
+    const carolLidBase = '33333333333333@lid'
+
+    const aliceWeb = await createDeviceClient(aliceWebPn, true)
+    await aliceWeb.sock.updateCreds({
+      registered: true,
+      me: { id: aliceWebPn, lid: aliceLidWithDevice },
+    })
+
+    const alicePhone = await createDeviceClient(aliceLidBase)
+    const aliceDesktop = await createDeviceClient(aliceLidDesktop)
+    const bobPhone = await createDeviceClient(bobLidBase)
+    const bobWeb = await createDeviceClient(bobLidWeb)
+    const carolPhone = await createDeviceClient(carolLidBase)
+
+    // Pré-popula apenas Carol no lidMapping; Bob NÃO está no cache (deve consultar onWhatsApp)
+    await aliceWeb.sock.signalRepository!.lidMapping.storeLIDPNMapping(carolLidBase, carolPn)
+
+    const deviceAuthByJid: Record<string, AuthenticationState> = {
+      [aliceLidBase]: alicePhone.auth,
+      [aliceLidDesktop]: aliceDesktop.auth,
+      [bobLidBase]: bobPhone.auth,
+      [bobLidWeb]: bobWeb.auth,
+      [carolLidBase]: carolPhone.auth,
+    }
+
+    const deviceMap: Record<string, number[]> = {
+      [aliceLidBase]: [0, 7, 15],
+      [bobLidBase]: [0, 12],
+      [carolLidBase]: [0],
+    }
+
+    let onWhatsAppQueries = 0
+    const queriedUsyncJids: string[][] = []
+    const queriedPreKeyJids: string[][] = []
+    const sentMessages: BinaryNode[] = []
+
+    vi.spyOn(aliceWeb.sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        const usyncNode = BinaryProtocol.getChildNode(node, 'usync')!
+        const queryNode = BinaryProtocol.getChildNode(usyncNode, 'query')!
+
+        if (BinaryProtocol.getChildNode(queryNode, 'contact')) {
+          onWhatsAppQueries++
+          queueMicrotask(() => {
+            aliceWeb.sock.socket.emit(
+              'node',
+              BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+                BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+                  BinaryProtocol.createNode('list', {}, [
+                    BinaryProtocol.createNode('user', { jid: bobPn }, [
+                      BinaryProtocol.createNode('contact', { type: 'in' }),
+                      BinaryProtocol.createNode('lid', { val: bobLidBase }),
+                    ]),
+                  ]),
+                ]),
+              ])
+            )
+          })
+          return
+        }
+
+        const listNode = BinaryProtocol.getChildNode(usyncNode, 'list')!
+        const requestedUsers = BinaryProtocol.getChildrenNodes(listNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queriedUsyncJids.push(requestedUsers)
+
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+                BinaryProtocol.createNode(
+                  'list',
+                  {},
+                  requestedUsers.map((uJid) =>
+                    BinaryProtocol.createNode('user', { jid: uJid }, [
+                      BinaryProtocol.createNode('devices', {}, [
+                        BinaryProtocol.createNode(
+                          'device-list',
+                          {},
+                          (deviceMap[uJid] ?? [0]).map((id) =>
+                            BinaryProtocol.createNode('device', { id: String(id) })
+                          )
+                        ),
+                      ]),
+                    ])
+                  )
+                ),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        const keyNode = BinaryProtocol.getChildNode(node, 'key')!
+        const requested = BinaryProtocol.getChildrenNodes(keyNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queriedPreKeyJids.push(requested)
+
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode(
+                'list',
+                {},
+                requested
+                  .filter((jid) => Boolean(deviceAuthByJid[jid]))
+                  .map((jid) => buildPreKeyUserNode(jid, deviceAuthByJid[jid]!))
+              ),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'message') {
+        sentMessages.push(node)
+      }
+    })
+
+    // 1. Envio para Bob (PN sem cache): deve consultar onWhatsApp, popular lidMapping e usar @lid em getUSyncDevices e fetchPreKeyBundles
+    await aliceWeb.sock.sendMessage(bobPn, 'Olá Bob via LID!')
+    expect(onWhatsAppQueries).toBe(1)
+    expect(await aliceWeb.sock.signalRepository!.lidMapping.getLIDForPN(bobPn)).toBe(bobLidBase)
+    expect(queriedUsyncJids[0]).toEqual([bobLidBase, aliceLidBase])
+    expect(queriedPreKeyJids[0]).toEqual([
+      bobLidBase,
+      bobLidWeb,
+      aliceLidBase,
+      aliceLidDesktop,
+    ])
+
+    const toNodesBob = BinaryProtocol.getChildrenNodes(
+      BinaryProtocol.getChildNode(sentMessages[0]!, 'participants')!,
+      'to'
+    )
+    expect(toNodesBob.map((t) => t.attrs.jid)).toEqual([
+      bobLidBase,
+      bobLidWeb,
+      aliceLidBase,
+      aliceLidDesktop,
+    ])
+
+    // 2. Segunda mensagem para Bob: reutiliza cache lidMapping sem chamar onWhatsApp novamente
+    await aliceWeb.sock.sendMessage(bobPn, 'Segunda para Bob!')
+    expect(onWhatsAppQueries).toBe(1)
+
+    // 3. Envio para Carol (já presente em lidMapping): NÃO chama onWhatsApp e consulta @lid direto
+    await aliceWeb.sock.sendMessage(carolPn, 'Olá Carol!')
+    expect(onWhatsAppQueries).toBe(1)
+    expect(queriedUsyncJids[1]).toEqual([carolLidBase])
+    expect(queriedPreKeyJids[1]).toEqual([carolLidBase])
+
+    // 4. Self-chat usando próprio PN: deve priorizar meLidBaseJid (já em cache de dispositivos) sem chamar onWhatsApp
+    await aliceWeb.sock.sendMessage('5511999999999@s.whatsapp.net', 'Nota para mim mesmo!')
+    expect(onWhatsAppQueries).toBe(1)
+    const toNodesSelf = BinaryProtocol.getChildrenNodes(
+      BinaryProtocol.getChildNode(sentMessages[3]!, 'participants')!,
+      'to'
+    )
+    expect(toNodesSelf.map((t) => t.attrs.jid)).toEqual([aliceLidBase, aliceLidDesktop])
+  })
+
+  it('deve preferir p.lid, lidMapping.getLIDForPN(p.id) e meLidBaseJid ao montar participantUserJids em grupos', async () => {
+    const groupId = '120363042000000999@g.us'
+    const aliceWebPn = '5511999999999:7@s.whatsapp.net'
+    const alicePnBase = '5511999999999@s.whatsapp.net'
+    const aliceLidBase = '11111111111111@lid'
+    const bobPn = '5511888888888@s.whatsapp.net'
+    const bobLidBase = '22222222222222@lid'
+    const carolPn = '5511777777777@s.whatsapp.net'
+    const carolLidBase = '33333333333333@lid'
+    const davePn = '5511666666666@s.whatsapp.net'
+
+    const aliceWeb = await createDeviceClient(aliceWebPn, true)
+    // Simula creds.me.lid sem sufixo :device enquanto me.id tem :7
+    await aliceWeb.sock.updateCreds({
+      registered: true,
+      me: { id: aliceWebPn, lid: aliceLidBase },
+    })
+    const alicePhone = await createDeviceClient(aliceLidBase)
+    const bobPhone = await createDeviceClient(bobLidBase)
+    const carolPhone = await createDeviceClient(carolLidBase)
+    const davePhone = await createDeviceClient(davePn)
+
+    // Carol só está no lidMapping (não veio com atributo lid no metadata do grupo)
+    await aliceWeb.sock.signalRepository!.lidMapping.storeLIDPNMapping(carolLidBase, carolPn)
+
+    const deviceAuthByJid: Record<string, AuthenticationState> = {
+      [aliceLidBase]: alicePhone.auth,
+      [bobLidBase]: bobPhone.auth,
+      [carolLidBase]: carolPhone.auth,
+      [davePn]: davePhone.auth,
+    }
+
+    const deviceMap: Record<string, number[]> = {
+      [aliceLidBase]: [0, 7],
+      [bobLidBase]: [0],
+      [carolLidBase]: [0],
+      [davePn]: [0],
+    }
+
+    const queriedUsyncJids: string[][] = []
+    const queriedPreKeyJids: string[][] = []
+    const sentMessages: BinaryNode[] = []
+
+    vi.spyOn(aliceWeb.sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'w:g2') {
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('group', { id: groupId, subject: 'Grupo LID' }, [
+                // Alice aparece como PN sem atributo lid -> deve virar meLidBaseJid sem duplicar!
+                BinaryProtocol.createNode('participant', { jid: alicePnBase }),
+                // Bob traz atributo lid no metadata -> deve preferir p.lid
+                BinaryProtocol.createNode('participant', { jid: bobPn, lid: bobLidBase }),
+                // Carol vem só como PN -> deve resolver via lidMapping.getLIDForPN
+                BinaryProtocol.createNode('participant', { jid: carolPn }),
+                // Dave sem lid e sem lidMapping -> fallback para PN
+                BinaryProtocol.createNode('participant', { jid: davePn }),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        const listNode = BinaryProtocol.getChildNode(
+          BinaryProtocol.getChildNode(node, 'usync')!,
+          'list'
+        )!
+        const requestedUsers = BinaryProtocol.getChildrenNodes(listNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queriedUsyncJids.push(requestedUsers)
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+                BinaryProtocol.createNode(
+                  'list',
+                  {},
+                  requestedUsers.map((uJid) =>
+                    BinaryProtocol.createNode('user', { jid: uJid }, [
+                      BinaryProtocol.createNode('devices', {}, [
+                        BinaryProtocol.createNode(
+                          'device-list',
+                          {},
+                          (deviceMap[uJid] ?? [0]).map((id) =>
+                            BinaryProtocol.createNode('device', { id: String(id) })
+                          )
+                        ),
+                      ]),
+                    ])
+                  )
+                ),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        const keyNode = BinaryProtocol.getChildNode(node, 'key')!
+        const requested = BinaryProtocol.getChildrenNodes(keyNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queriedPreKeyJids.push(requested)
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode(
+                'list',
+                {},
+                requested
+                  .filter((jid) => Boolean(deviceAuthByJid[jid]))
+                  .map((jid) => buildPreKeyUserNode(jid, deviceAuthByJid[jid]!))
+              ),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'message') {
+        sentMessages.push(node)
+      }
+    })
+
+    await aliceWeb.sock.sendMessage(groupId, 'Olá grupo com LID!')
+
+    expect(queriedUsyncJids[0]).toEqual([aliceLidBase, bobLidBase, carolLidBase, davePn])
+    // Alice:7 (próprio dispositivo atual via me.id :7 + me.lid) deve ser excluída; Alice:0 (celular) deve ser incluída!
+    expect(queriedPreKeyJids[0]).toEqual([aliceLidBase, bobLidBase, carolLidBase, davePn])
+
+    const toNodes = BinaryProtocol.getChildrenNodes(
+      BinaryProtocol.getChildNode(sentMessages[0]!, 'participants')!,
+      'to'
+    )
+    expect(toNodes.map((t) => t.attrs.jid)).toEqual([
+      aliceLidBase,
+      bobLidBase,
+      carolLidBase,
+      davePn,
+    ])
+  })
+
+  it('fetchPreKeyBundles deve traduzir @s.whatsapp.net para @lid preservando :device, indexar por ambos os JIDs e fazer fallback individual em IQ 400', async () => {
+    const meWebPn = '5527999999999:7@s.whatsapp.net'
+    const meOtherDevicePn = '5527999999999:33@s.whatsapp.net'
+    const meLid = '11111111111111:7@lid'
+    const meOtherDeviceLid = '11111111111111:33@lid'
+
+    const bobPrimaryPn = '5511888888888@s.whatsapp.net'
+    const bobPrimaryLid = '22222222222222@lid'
+    const bobStaleDevicePn = '5511888888888:99@s.whatsapp.net'
+    const bobStaleDeviceLid = '22222222222222:99@lid'
+
+    const alice = await createDeviceClient(meWebPn, true)
+    await alice.sock.updateCreds({
+      registered: true,
+      me: { id: meWebPn, lid: meLid },
+    })
+
+    const aliceOtherDevice = await createDeviceClient(meOtherDeviceLid)
+    const bobPrimary = await createDeviceClient(bobPrimaryLid)
+
+    // Popula mapeamento LID <-> PN apenas para Bob; o próprio usuário usa creds.me.lid
+    await alice.sock.signalRepository!.lidMapping.storeLIDPNMapping(bobPrimaryLid, bobPrimaryPn)
+
+    const validAuthByLid: Record<string, AuthenticationState> = {
+      [meOtherDeviceLid]: aliceOtherDevice.auth,
+      [bobPrimaryLid]: bobPrimary.auth,
+    }
+
+    const queriedEncryptBatches: string[][] = []
+
+    vi.spyOn(alice.sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        const keyNode = BinaryProtocol.getChildNode(node, 'key')!
+        const requested = BinaryProtocol.getChildrenNodes(keyNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queriedEncryptBatches.push(requested)
+
+        queueMicrotask(() => {
+          // Simula servidor WhatsApp retornando IQ 400 sempre que o dispositivo expirado (:99) está na consulta
+          if (requested.includes(bobStaleDeviceLid)) {
+            alice.sock.socket.emit(
+              'node',
+              BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'error' }, [
+                BinaryProtocol.createNode('error', { code: '400', text: 'bad-request' }),
+              ])
+            )
+            return
+          }
+
+          alice.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode(
+                'list',
+                {},
+                requested
+                  .filter((j) => Boolean(validAuthByLid[j]))
+                  .map((j) => buildPreKeyUserNode(j, validAuthByLid[j]!))
+              ),
+            ])
+          )
+        })
+      }
+    })
+
+    const bundles = await alice.sock.fetchPreKeyBundles([
+      meOtherDevicePn,
+      bobPrimaryPn,
+      bobStaleDevicePn,
+    ])
+
+    // 1º lote com os 3 dispositivos já traduzidos para @lid preservando :device -> recebe IQ 400
+    // Em seguida, fallback individual para cada um dos 3 dispositivos
+    expect(queriedEncryptBatches).toEqual([
+      [meOtherDeviceLid, bobPrimaryLid, bobStaleDeviceLid],
+      [meOtherDeviceLid],
+      [bobPrimaryLid],
+      [bobStaleDeviceLid],
+    ])
+
+    // Bundles válidos devem estar indexados tanto pelo @lid quanto pelo JID original solicitado
+    expect(bundles[meOtherDeviceLid]).toBeDefined()
+    expect(bundles[meOtherDevicePn]).toBe(bundles[meOtherDeviceLid])
+    expect(bundles[bobPrimaryLid]).toBeDefined()
+    expect(bundles[bobPrimaryPn]).toBe(bundles[bobPrimaryLid])
+
+    // Dispositivo inválido/expirado (:99) é ignorado sem derrubar os válidos
+    expect(bundles[bobStaleDeviceLid]).toBeUndefined()
+    expect(bundles[bobStaleDevicePn]).toBeUndefined()
+
+    // Quando há apenas 1 dispositivo e retorna IQ 400, deve propagar o erro sem retry redundante
+    queriedEncryptBatches.length = 0
+    await expect(alice.sock.fetchPreKeyBundles([bobStaleDevicePn])).rejects.toThrow('(400)')
+    expect(queriedEncryptBatches).toEqual([[bobStaleDeviceLid]])
+  })
+
+  it('parseUSyncDevicesResponse deve filtrar dispositivos hospedados (is_hosted="true" ou id="99")', () => {
+    const iqNode = BinaryProtocol.createNode('iq', { id: 'usync-hosted', type: 'result' }, [
+      BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+        BinaryProtocol.createNode('list', {}, [
+          BinaryProtocol.createNode('user', { jid: '5511888888888@s.whatsapp.net' }, [
+            BinaryProtocol.createNode('devices', {}, [
+              BinaryProtocol.createNode('device-list', {}, [
+                BinaryProtocol.createNode('device', { id: '0' }),
+                BinaryProtocol.createNode('device', { id: '12', 'key-index': '2' }),
+                BinaryProtocol.createNode('device', { id: '99', 'key-index': '3' }),
+                BinaryProtocol.createNode('device', { id: '42', is_hosted: 'true' }),
+              ]),
+            ]),
+          ]),
+          BinaryProtocol.createNode('user', { jid: '22222222222222@lid' }, [
+            BinaryProtocol.createNode('devices', {}, [
+              BinaryProtocol.createNode('device-list', {}, [
+                BinaryProtocol.createNode('device', { id: '0' }),
+                BinaryProtocol.createNode('device', { id: '99', is_hosted: 'true' }),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ])
+
+    const parsed = parseUSyncDevicesResponse(iqNode)
+    expect(parsed).toEqual({
+      '5511888888888@s.whatsapp.net': [
+        '5511888888888@s.whatsapp.net',
+        '5511888888888:12@s.whatsapp.net',
+      ],
+      '22222222222222@lid': ['22222222222222@lid'],
+    })
   })
 })

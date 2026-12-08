@@ -1055,11 +1055,21 @@ export class WhatsAppClient extends EventEmitter {
       const notifType = String(node.attrs.type ?? '')
 
       if (notifType === 'devices') {
-        if (typeof node.attrs.from === 'string' && node.attrs.from.length > 0) {
-          this.userDevicesCache.delete(normalizeUserJid(node.attrs.from))
-        }
-        if (typeof node.attrs.participant === 'string' && node.attrs.participant.length > 0) {
-          this.userDevicesCache.delete(normalizeUserJid(node.attrs.participant))
+        const candidates = [node.attrs.from, node.attrs.participant, node.attrs.lid].filter(
+          (v): v is string => typeof v === 'string' && v.length > 0
+        )
+        for (const raw of candidates) {
+          const base = normalizeUserJid(raw)
+          this.userDevicesCache.delete(base)
+          if (this.signal) {
+            if (base.endsWith('@s.whatsapp.net')) {
+              const lid = await this.signal.lidMapping.getLIDForPN(base)
+              if (lid) this.userDevicesCache.delete(normalizeUserJid(lid))
+            } else if (base.endsWith('@lid')) {
+              const pn = await this.signal.lidMapping.getPNForLID(base)
+              if (pn) this.userDevicesCache.delete(normalizeUserJid(pn))
+            }
+          }
         }
         return
       }
@@ -2247,63 +2257,155 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Traduz um JID de dispositivo `@s.whatsapp.net` para seu equivalente `@lid` (preservando `:device`),
+   * usando `creds.me.lid` para dispositivos próprios ou `signal.lidMapping.getLIDForPN(...)` para terceiros.
+   *
+   * @internal
+   */
+  private async translateDeviceJidToLid(deviceJid: string): Promise<string> {
+    const canonical = normalizeDeviceJid(deviceJid)
+    if (!canonical.endsWith('@s.whatsapp.net')) {
+      return canonical
+    }
+
+    const basePn = normalizeUserJid(canonical)
+    const [userPart = ''] = canonical.split('@')
+    const [, deviceStr] = userPart.split(':')
+    const deviceNum = deviceStr ? Number.parseInt(deviceStr, 10) : 0
+    const hasDevice = Number.isFinite(deviceNum) && deviceNum > 0
+
+    const meId = this.auth?.creds.me?.id
+    const meBaseJid = meId ? normalizeUserJid(meId) : undefined
+    const meLidBaseJid = this.normalizeLidUserJid(this.auth?.creds.me?.lid)
+    if (meBaseJid && meLidBaseJid && basePn === meBaseJid) {
+      const [lidUser] = meLidBaseJid.split('@')
+      return hasDevice ? `${lidUser}:${deviceNum}@lid` : `${lidUser}@lid`
+    }
+
+    if (this.signal) {
+      const mappedLid = await this.signal.lidMapping.getLIDForPN(canonical)
+      if (mappedLid) {
+        return normalizeDeviceJid(mappedLid)
+      }
+    }
+
+    return canonical
+  }
+
+  /**
+   * Verifica se um erro de consulta IQ corresponde a HTTP/XMPP 400 (`bad-request`).
+   *
+   * @internal
+   */
+  private isIqBadRequestError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err)
+    return msg.includes('(400)') || msg.toLowerCase().includes('bad-request')
+  }
+
+  /**
    * Consulta os bundles públicos X3DH (`PreKeyBundle`) de múltiplos dispositivos em uma única
    * stanza IQ `<iq type="get" xmlns="encrypt"><key><user jid="..."/>...</key></iq>`.
    *
+   * Traduz JIDs `@s.whatsapp.net` para `@lid` (preservando `:device`) usando `creds.me.lid` ou `lidMapping`,
+   * indexando o retorno tanto pelo JID `@lid` quanto pelo JID original solicitado.
+   * Caso o lote com múltiplos dispositivos retorne IQ 400, faz fallback individual por dispositivo.
+   *
    * @param jids - Lista de JIDs de dispositivos cujos PreKeyBundles serão consultados.
    * @param timeoutMs - Timeout opcional da consulta IQ em milissegundos.
-   * @returns Dicionário indexado por JID normalizado de dispositivo (`normalizeDeviceJid(jid)`).
+   * @returns Dicionário indexado por JID normalizado de dispositivo (`@lid` e JID original solicitado).
    */
   async fetchPreKeyBundles(
     jids: string[],
     timeoutMs?: number
   ): Promise<Record<string, RemotePreKeyBundle>> {
-    const uniqueJids = Array.from(
-      new Set(
-        jids
-          .filter((j) => typeof j === 'string' && j.trim().length > 0)
-          .map((j) => normalizeDeviceJid(j))
-      )
-    )
-    if (uniqueJids.length === 0) {
-      return {}
-    }
+    const queryJids: string[] = []
+    const queryToOriginals = new Map<string, Set<string>>()
 
-    const queryNode = BinaryProtocol.createNode(
-      'iq',
-      {
-        to: 's.whatsapp.net',
-        type: 'get',
-        xmlns: 'encrypt',
-        id: `prekey-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-      },
-      [
-        BinaryProtocol.createNode(
-          'key',
-          {},
-          uniqueJids.map((jid) => BinaryProtocol.createNode('user', { jid }))
-        ),
-      ]
-    )
+    for (const rawInput of jids) {
+      if (typeof rawInput !== 'string' || rawInput.trim().length === 0) continue
+      const trimmed = rawInput.trim()
+      const canonicalOriginal = normalizeDeviceJid(trimmed)
+      const translated = await this.translateDeviceJidToLid(canonicalOriginal)
 
-    const response = await this.socket.query(queryNode, timeoutMs)
-    const listNode = BinaryProtocol.getChildNode(response, 'list')
-    const userNodes = listNode ? BinaryProtocol.getChildrenNodes(listNode, 'user') : []
-
-    const bundles: Record<string, RemotePreKeyBundle> = {}
-    for (const userNode of userNodes) {
-      const rawJid = typeof userNode.attrs.jid === 'string' ? userNode.attrs.jid : ''
-      if (!rawJid) continue
-      const bundle = this.parsePreKeyBundleUserNode(userNode)
-      if (!bundle) continue
-      const normalized = normalizeDeviceJid(rawJid)
-      bundles[normalized] = bundle
-      if (rawJid !== normalized) {
-        bundles[rawJid] = bundle
+      let aliases = queryToOriginals.get(translated)
+      if (!aliases) {
+        aliases = new Set<string>()
+        queryToOriginals.set(translated, aliases)
+        queryJids.push(translated)
+      }
+      aliases.add(canonicalOriginal)
+      if (trimmed !== canonicalOriginal) {
+        aliases.add(trimmed)
       }
     }
 
-    return bundles
+    if (queryJids.length === 0) {
+      return {}
+    }
+
+    const executeBatch = async (
+      targetJids: string[]
+    ): Promise<Record<string, RemotePreKeyBundle>> => {
+      const queryNode = BinaryProtocol.createNode(
+        'iq',
+        {
+          to: 's.whatsapp.net',
+          type: 'get',
+          xmlns: 'encrypt',
+          id: `prekey-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        },
+        [
+          BinaryProtocol.createNode(
+            'key',
+            {},
+            targetJids.map((jid) => BinaryProtocol.createNode('user', { jid }))
+          ),
+        ]
+      )
+
+      const response = await this.socket.query(queryNode, timeoutMs)
+      const listNode = BinaryProtocol.getChildNode(response, 'list')
+      const userNodes = listNode ? BinaryProtocol.getChildrenNodes(listNode, 'user') : []
+
+      const batchBundles: Record<string, RemotePreKeyBundle> = {}
+      for (const userNode of userNodes) {
+        const rawJid = typeof userNode.attrs.jid === 'string' ? userNode.attrs.jid : ''
+        if (!rawJid) continue
+        const bundle = this.parsePreKeyBundleUserNode(userNode)
+        if (!bundle) continue
+        const normalized = normalizeDeviceJid(rawJid)
+        batchBundles[normalized] = bundle
+        if (rawJid !== normalized) {
+          batchBundles[rawJid] = bundle
+        }
+        const originals = queryToOriginals.get(normalized)
+        if (originals) {
+          for (const origJid of originals) {
+            batchBundles[origJid] = bundle
+          }
+        }
+      }
+
+      return batchBundles
+    }
+
+    try {
+      return await executeBatch(queryJids)
+    } catch (err) {
+      if (queryJids.length > 1 && this.isIqBadRequestError(err)) {
+        const bundles: Record<string, RemotePreKeyBundle> = {}
+        for (const singleJid of queryJids) {
+          try {
+            const singleBundles = await executeBatch([singleJid])
+            Object.assign(bundles, singleBundles)
+          } catch {
+            // Ignora dispositivo inválido/expirado para não derrubar o envio aos demais dispositivos
+          }
+        }
+        return bundles
+      }
+      throw err
+    }
   }
 
   /**
@@ -2337,6 +2439,87 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Normaliza um identificador LID para o formato base de usuário `<lid>@lid` (sem sufixo `:device`).
+   *
+   * @internal
+   */
+  private normalizeLidUserJid(raw?: string): string | undefined {
+    if (!raw || typeof raw !== 'string') return undefined
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    if (trimmed.includes('@')) {
+      const [userPart = '', server = ''] = trimmed.split('@')
+      if (server !== 'lid') return undefined
+      const [user = ''] = userPart.split(':')
+      return user ? `${user}@lid` : undefined
+    }
+    const [user = ''] = trimmed.split(':')
+    return user ? `${user}@lid` : undefined
+  }
+
+  /**
+   * Resolve um JID de usuário PN (`@s.whatsapp.net`) para seu JID LID (`@lid`) consultando
+   * primeiro `this.signal.lidMapping.getLIDForPN(...)` e, opcionalmente, `onWhatsApp(...)`
+   * quando o mapeamento não estiver em cache.
+   *
+   * Caso não haja LID disponível, retorna o JID normalizado original como fallback.
+   *
+   * @internal
+   */
+  private async resolveUserJidToLid(
+    userJid: string,
+    allowOnWhatsAppLookup = false
+  ): Promise<string> {
+    const baseJid = normalizeUserJid(userJid)
+    if (!baseJid.endsWith('@s.whatsapp.net') || !this.signal) {
+      return baseJid
+    }
+
+    const cachedLid = await this.signal.lidMapping.getLIDForPN(baseJid)
+    if (cachedLid) {
+      const normalized = this.normalizeLidUserJid(cachedLid)
+      if (normalized) return normalized
+    }
+
+    if (!allowOnWhatsAppLookup) {
+      return baseJid
+    }
+
+    try {
+      const results = await this.onWhatsApp(baseJid)
+      const matched = results.find((r) => r.exists && r.lid)
+      if (matched?.lid) {
+        const normalizedLid = this.normalizeLidUserJid(matched.lid)
+        if (normalizedLid) {
+          if (matched.jid && normalizeUserJid(matched.jid) !== baseJid) {
+            try {
+              const stored = await this.signal.storeLIDPNMappings([
+                { lid: normalizedLid, pn: baseJid },
+              ])
+              for (const mapping of stored) {
+                this.emit('lid-mapping.update', mapping)
+              }
+            } catch {
+              // Não bloqueia resolução do LID
+            }
+          }
+          return normalizedLid
+        }
+      }
+    } catch {
+      // Fallback para o PN original se onWhatsApp falhar ou exceder timeout
+    }
+
+    const refreshedLid = await this.signal.lidMapping.getLIDForPN(baseJid)
+    if (refreshedLid) {
+      const normalized = this.normalizeLidUserJid(refreshedLid)
+      if (normalized) return normalized
+    }
+
+    return baseJid
+  }
+
+  /**
    * Verifica se um JID de dispositivo corresponde exatamente ao dispositivo local conectado (`creds.me.id` ou `creds.me.lid`).
    *
    * @internal
@@ -2348,8 +2531,25 @@ export class WhatsAppClient extends EventEmitter {
       return true
     }
     const meLid = this.auth?.creds.me?.lid
-    if (meLid && normalizeDeviceJid(meLid) === normalized) {
-      return true
+    if (meLid) {
+      const normalizedMeLid = normalizeDeviceJid(meLid)
+      const meLidHasDevice = meLid.split('@')[0]?.includes(':') ?? false
+      const meIdDeviceStr = meId?.split('@')[0]?.split(':')[1]
+      const meIdDeviceNum = meIdDeviceStr ? Number.parseInt(meIdDeviceStr, 10) : 0
+
+      if (normalizedMeLid === normalized) {
+        if (meLidHasDevice || !Number.isFinite(meIdDeviceNum) || meIdDeviceNum <= 0) {
+          return true
+        }
+      } else if (!meLidHasDevice && Number.isFinite(meIdDeviceNum) && meIdDeviceNum > 0) {
+        const meLidBase = this.normalizeLidUserJid(meLid)
+        if (meLidBase) {
+          const [lidUser] = meLidBase.split('@')
+          if (`${lidUser}:${meIdDeviceNum}@lid` === normalized) {
+            return true
+          }
+        }
+      }
     }
     return false
   }
@@ -2561,10 +2761,31 @@ export class WhatsAppClient extends EventEmitter {
 
       // Descobre participantes do grupo e seus dispositivos Multi-Device para distribuir a SenderKey pendente
       const metadata = await this.getCachedGroupMetadata(jid)
-      const participantUserJids = metadata.participants.map((p) => normalizeUserJid(p.id))
-      const meBaseJid = this.auth?.creds.me?.id ? normalizeUserJid(this.auth.creds.me.id) : undefined
-      if (meBaseJid && !participantUserJids.includes(meBaseJid)) {
-        participantUserJids.push(meBaseJid)
+      const meId = this.auth?.creds.me?.id
+      const meLid = this.auth?.creds.me?.lid
+      const meBaseJid = meId ? normalizeUserJid(meId) : undefined
+      const meLidBaseJid = this.normalizeLidUserJid(meLid)
+      const ownQueryJid = meLidBaseJid ?? meBaseJid
+
+      const participantUserJids: string[] = []
+      for (const p of metadata.participants) {
+        let resolvedJid = p.lid ? this.normalizeLidUserJid(p.lid) : undefined
+        if (!resolvedJid) {
+          const baseId = normalizeUserJid(p.id)
+          if (baseId.endsWith('@lid')) {
+            resolvedJid = baseId
+          } else if (meBaseJid && meLidBaseJid && baseId === meBaseJid) {
+            resolvedJid = meLidBaseJid
+          } else {
+            resolvedJid = await this.resolveUserJidToLid(baseId, false)
+          }
+        }
+        if (resolvedJid && !participantUserJids.includes(resolvedJid)) {
+          participantUserJids.push(resolvedJid)
+        }
+      }
+      if (ownQueryJid && !participantUserJids.includes(ownQueryJid)) {
+        participantUserJids.push(ownQueryJid)
       }
 
       const allGroupDevices = (await this.getUSyncDevices(participantUserJids)).filter(
@@ -2619,7 +2840,8 @@ export class WhatsAppClient extends EventEmitter {
       const meId = this.auth?.creds.me?.id
       const meLid = this.auth?.creds.me?.lid
       const meBaseJid = meId ? normalizeUserJid(meId) : undefined
-      const meLidBaseJid = meLid ? normalizeUserJid(meLid) : undefined
+      const meLidBaseJid = this.normalizeLidUserJid(meLid)
+      const ownQueryJid = meLidBaseJid ?? meBaseJid
       const isSelfChat = Boolean(
         (meBaseJid && destBaseJid === meBaseJid) || (meLidBaseJid && destBaseJid === meLidBaseJid)
       )
@@ -2638,9 +2860,16 @@ export class WhatsAppClient extends EventEmitter {
           recipientDevices.push(destCanonicalJid)
         }
       } else {
+        let destQueryJid = destBaseJid
+        if (isSelfChat) {
+          destQueryJid = ownQueryJid ?? destBaseJid
+        } else if (destBaseJid.endsWith('@s.whatsapp.net')) {
+          destQueryJid = await this.resolveUserJidToLid(destBaseJid, true)
+        }
+
         const queryJids = isSelfChat
-          ? [destBaseJid]
-          : [destBaseJid, ...(meBaseJid ? [meBaseJid] : [])]
+          ? [destQueryJid]
+          : [destQueryJid, ...(ownQueryJid && ownQueryJid !== destQueryJid ? [ownQueryJid] : [])]
         const discoveredDevices = await this.getUSyncDevices(queryJids)
 
         for (const rawDev of discoveredDevices) {
@@ -2653,7 +2882,7 @@ export class WhatsAppClient extends EventEmitter {
             if (!ownOtherDevices.includes(dev)) {
               ownOtherDevices.push(dev)
             }
-          } else if (devBase === destBaseJid) {
+          } else if (devBase === destQueryJid || devBase === destBaseJid) {
             if (!recipientDevices.includes(dev)) {
               recipientDevices.push(dev)
             }
@@ -2668,7 +2897,7 @@ export class WhatsAppClient extends EventEmitter {
         }
 
         if (!isSelfChat && recipientDevices.length === 0) {
-          recipientDevices.push(destCanonicalJid)
+          recipientDevices.push(destQueryJid !== destBaseJid ? destQueryJid : destCanonicalJid)
         }
       }
 
