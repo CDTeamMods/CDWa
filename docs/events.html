@@ -251,6 +251,9 @@ const reqId = await sock.fetchMessageHistory(
       <p>
         Todos os eventos abaixo podem ser assinados tanto por <code>sock.on(...)</code> quanto por <code>sock.ev.on(...)</code> (alias de compatibilidade):
       </p>
+      <p>
+        Os chunks de <code>HistorySync</code> são processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code>, e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> cruzando com a conversa, <code>phoneNumberToLidMappings</code> e o <code>lidMapping</code> persistido.
+      </p>
       <pre><code>import makeWASocket, { HistorySyncType } from '@cdteam/cdwa'
 
 const sock = makeWASocket({
@@ -262,6 +265,16 @@ const sock = makeWASocket({
 // Histórico inicial, recente ou sob demanda (chats, contatos e mensagens)
 sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progress }) => {
   console.log(`📚 Histórico [${syncType}] (${progress}%): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
+  for (const chat of chats) {
+    if (chat.pnJid || chat.lidJid) {
+      console.log(`💬 Chat ${chat.id} (pnJid=${chat.pnJid}, lidJid=${chat.lidJid})`)
+    }
+  }
+  for (const msg of messages) {
+    if (msg.key.remoteJidAlt) {
+      console.log(`🔗 Msg ${msg.key.id}: ${msg.key.remoteJid} (alt: ${msg.key.remoteJidAlt})`)
+    }
+  }
 })
 
 // Edições de mensagem e recibos de entrega/leitura/reprodução
