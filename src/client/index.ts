@@ -354,6 +354,7 @@ export class WhatsAppClient extends EventEmitter {
   private mediaConnCache: MediaConnectionInfo | null = null
   private preKeyUploadChain: Promise<void> = Promise.resolve()
   private incomingMessageChain: Promise<void> = Promise.resolve()
+  private historySyncChain: Promise<void> = Promise.resolve()
   private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
   private msgRetryCounterMap: Map<string, { count: number; expiresAt: number }> = new Map()
   private userDevicesCache: Map<string, { devices: string[]; expiresAt: number }> = new Map()
@@ -1137,70 +1138,130 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
-   * Processa uma notificação `HistorySyncNotification`, respeitando `syncFullHistory` e
-   * `shouldSyncHistoryMessage`, baixando/descomprimindo o payload Protobuf `HistorySync`,
-   * registrando mapeamentos `LID <-> PN` e emitindo `'messaging-history.set'`.
+   * Processa uma notificação `HistorySyncNotification` de forma serializada (em fila FIFO),
+   * respeitando `syncFullHistory` e `shouldSyncHistoryMessage`, baixando/descomprimindo o payload
+   * Protobuf `HistorySync`, registrando mapeamentos `LID <-> PN` e emitindo `'messaging-history.set'`.
+   *
+   * A serialização garante que chunks iniciais com `phoneNumberToLidMappings` (ex: `INITIAL_BOOTSTRAP` /
+   * `NON_BLOCKING_DATA`) sejam concluídos e persistidos no `LIDMappingStore` antes da emissão de chunks
+   * subsequentes (`RECENT` / `FULL`).
    */
   async processHistorySyncNotification(
     notification: WAHistorySyncNotification,
     downloadOptions?: DownloadMediaOptions
   ): Promise<MessagingHistorySetEvent | null> {
-    const shouldSync = this.config.shouldSyncHistoryMessage
-      ? this.config.shouldSyncHistoryMessage({
-          syncType: notification.syncType,
-          chunkOrder: notification.chunkOrder,
-          progress: notification.progress,
-        })
-      : this.config.syncFullHistory === true || notification.syncType !== HistorySyncType.FULL
+    const execute = async (): Promise<MessagingHistorySetEvent | null> => {
+      const shouldSync = this.config.shouldSyncHistoryMessage
+        ? this.config.shouldSyncHistoryMessage({
+            syncType: notification.syncType,
+            chunkOrder: notification.chunkOrder,
+            progress: notification.progress,
+          })
+        : this.config.syncFullHistory === true || notification.syncType !== HistorySyncType.FULL
 
-    if (!shouldSync) {
-      return null
-    }
-
-    let rawHistoryBytes: Uint8Array | undefined
-    if (
-      notification.initialHistBootstrapInlinePayload &&
-      notification.initialHistBootstrapInlinePayload.length > 0
-    ) {
-      rawHistoryBytes = notification.initialHistBootstrapInlinePayload
-    } else if (notification.mediaKey && notification.directPath) {
-      const stream = await downloadContentFromMessage(
-        {
-          mediaKey: notification.mediaKey,
-          directPath: notification.directPath,
-          fileSha256: notification.fileSha256,
-          fileEncSha256: notification.fileEncSha256,
-        },
-        'md-msg-hist',
-        downloadOptions
-      )
-      const chunks: Buffer[] = []
-      for await (const chunk of stream) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      if (!shouldSync) {
+        return null
       }
-      rawHistoryBytes = new Uint8Array(Buffer.concat(chunks))
-    }
 
-    if (!rawHistoryBytes || rawHistoryBytes.length === 0) {
-      return null
-    }
-
-    const decodedHistory = decodeHistorySync(rawHistoryBytes)
-    const { event, lidMappings } = buildHistorySyncEvent(decodedHistory, notification)
-
-    if (this.signal && lidMappings.length > 0) {
-      try {
-        const stored = await this.signal.storeLIDPNMappings(lidMappings)
-        for (const mapping of stored) {
-          this.emit('lid-mapping.update', mapping)
+      let rawHistoryBytes: Uint8Array | undefined
+      if (
+        notification.initialHistBootstrapInlinePayload &&
+        notification.initialHistBootstrapInlinePayload.length > 0
+      ) {
+        rawHistoryBytes = notification.initialHistBootstrapInlinePayload
+      } else if (notification.mediaKey && notification.directPath) {
+        const stream = await downloadContentFromMessage(
+          {
+            mediaKey: notification.mediaKey,
+            directPath: notification.directPath,
+            fileSha256: notification.fileSha256,
+            fileEncSha256: notification.fileEncSha256,
+          },
+          'md-msg-hist',
+          downloadOptions
+        )
+        const chunks: Buffer[] = []
+        for await (const chunk of stream) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
         }
-      } catch {
-        // Não bloqueia a emissão do histórico caso o store de LID falhe
+        rawHistoryBytes = new Uint8Array(Buffer.concat(chunks))
       }
+
+      if (!rawHistoryBytes || rawHistoryBytes.length === 0) {
+        return null
+      }
+
+      const decodedHistory = decodeHistorySync(rawHistoryBytes)
+
+      let knownLidMappings: LIDPNPair[] | undefined
+      if (this.signal) {
+        try {
+          const lidsToLookup = new Set<string>()
+          const pnsToLookup = new Set<string>()
+          const isNonUser = (jid: string) =>
+            jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+
+          for (const conv of decodedHistory.conversations) {
+            if (conv.id.endsWith('@lid')) {
+              lidsToLookup.add(conv.id)
+            } else if (conv.id && !isNonUser(conv.id)) {
+              pnsToLookup.add(conv.id)
+            }
+            for (const msg of conv.messages) {
+              const rjid = msg.key.remoteJid
+              if (!rjid) continue
+              if (rjid.endsWith('@lid')) {
+                lidsToLookup.add(rjid)
+              } else if (!isNonUser(rjid)) {
+                pnsToLookup.add(rjid)
+              }
+            }
+          }
+
+          const resolved: LIDPNPair[] = []
+          for (const lid of lidsToLookup) {
+            const pn = await this.signal.lidMapping.getPNForLID(lid)
+            if (pn) resolved.push({ lid, pn })
+          }
+          for (const pn of pnsToLookup) {
+            const lid = await this.signal.lidMapping.getLIDForPN(pn)
+            if (lid) resolved.push({ lid, pn })
+          }
+          if (resolved.length > 0) {
+            knownLidMappings = resolved
+          }
+        } catch {
+          // Não bloqueia a emissão do histórico caso a consulta ao store de LID falhe
+        }
+      }
+
+      const { event, lidMappings } = buildHistorySyncEvent(
+        decodedHistory,
+        notification,
+        knownLidMappings
+      )
+
+      if (this.signal && lidMappings.length > 0) {
+        try {
+          const stored = await this.signal.storeLIDPNMappings(lidMappings)
+          for (const mapping of stored) {
+            this.emit('lid-mapping.update', mapping)
+          }
+        } catch {
+          // Não bloqueia a emissão do histórico caso o store de LID falhe
+        }
+      }
+
+      this.emit('messaging-history.set', event)
+      return event
     }
 
-    this.emit('messaging-history.set', event)
-    return event
+    const resultPromise = this.historySyncChain.then(execute, execute)
+    this.historySyncChain = resultPromise.then(
+      () => undefined,
+      () => undefined
+    )
+    return resultPromise
   }
 
   /**
@@ -1309,7 +1370,8 @@ export class WhatsAppClient extends EventEmitter {
       }
 
       // 3. Notificação de sincronização de histórico -> `messaging-history.set`
-      // Processado fora da fila de decriptação Signal para não bloquear mensagens subsequentes durante downloads da CDN
+      // Enfileirado na fila dedicada `historySyncChain` (fora da fila de decriptação Signal)
+      // para preservar a ordem dos chunks sem bloquear mensagens em tempo real durante downloads da CDN
       if (
         protocolMsg?.type === ProtocolMessageType.HISTORY_SYNC_NOTIFICATION &&
         protocolMsg.historySyncNotification

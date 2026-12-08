@@ -12,6 +12,7 @@ import makeWASocket, {
   ProtocolMessageType,
   WAMessageStatus,
   buildClientPayload,
+  buildHistorySyncEvent,
   decodeHistorySync,
   encodeHistorySync,
   encodeWAMessage,
@@ -258,6 +259,314 @@ describe('WhatsAppClient Synchronization Events', () => {
     expect(decoded.phoneNumberToLidMappings).toEqual([
       { pnJid: '5511999999999@s.whatsapp.net', lidJid: '555666777@lid' },
     ])
+  })
+
+  it('deve propagar remoteJidAlt nas mensagens e preservar pnJid/lidJid em event.chats no HistorySync', () => {
+    const { event, lidMappings } = buildHistorySyncEvent({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      phoneNumberToLidMappings: [
+        { pnJid: '5511911111111@s.whatsapp.net', lidJid: '111000111@lid' },
+        // Mapeamento com números crus sem domínio (formato que o servidor da Meta também envia)
+        { pnJid: '5511922222222', lidJid: '222000222' },
+      ],
+      pushnames: [],
+      conversations: [
+        // 1. Conversa @lid com pnJid (field 39) e lidJid (field 42) explícitos
+        {
+          id: '333000333@lid',
+          name: 'Contato LID Explícito',
+          pnJid: '5511933333333@s.whatsapp.net',
+          lidJid: '333000333@lid',
+          messages: [
+            {
+              key: { remoteJid: '333000333@lid', fromMe: false, id: 'MSG-LID-EXPLICIT' },
+              message: { conversation: 'Oi via LID' },
+              messageTimestamp: 1733010001,
+            },
+            {
+              key: {
+                remoteJid: '333000333@lid',
+                remoteJidAlt: '5511999990000@s.whatsapp.net',
+                fromMe: false,
+                id: 'MSG-KEEP-ALT',
+              },
+              message: { conversation: 'Já tinha alt' },
+              messageTimestamp: 1733010002,
+            },
+          ],
+        },
+        // 2. Conversa @lid SEM pnJid, cruzada com history.phoneNumberToLidMappings
+        {
+          id: '111000111@lid',
+          name: 'Contato LID Mapeado',
+          messages: [
+            {
+              key: { remoteJid: '111000111@lid', fromMe: false, id: 'MSG-LID-MAPPED' },
+              message: { conversation: 'Oi via mapping' },
+              messageTimestamp: 1733010003,
+            },
+          ],
+        },
+        // 3. Conversa @lid SEM pnJid, cruzada com mapping sem domínio (@s.whatsapp.net/@lid)
+        {
+          id: '222000222@lid',
+          messages: [
+            {
+              key: { remoteJid: '222000222:4@lid', fromMe: false, id: 'MSG-LID-RAW-MAP' },
+              message: { conversation: 'Oi com sufixo de device' },
+              messageTimestamp: 1733010004,
+            },
+          ],
+        },
+        // 4. Conversa com conv.id em @s.whatsapp.net e mensagem vinda com remoteJid em @lid
+        {
+          id: '5511944444444@s.whatsapp.net',
+          name: 'Conversa PN com msg LID',
+          messages: [
+            {
+              key: { remoteJid: '444000444@lid', fromMe: false, id: 'MSG-PN-CONV-LID-MSG' },
+              message: { conversation: 'Mensagem em LID dentro de conv PN' },
+              messageTimestamp: 1733010005,
+            },
+          ],
+        },
+        // 5. Conversa @s.whatsapp.net com lidJid (field 42) -> propaga lidJid em chat e remoteJidAlt na msg
+        {
+          id: '5511955555555@s.whatsapp.net',
+          lidJid: '555000555@lid',
+          messages: [
+            {
+              key: { remoteJid: '5511955555555@s.whatsapp.net', fromMe: true, id: 'MSG-PN-WITH-LID' },
+              message: { conversation: 'Mensagem em PN' },
+              messageTimestamp: 1733010006,
+            },
+          ],
+        },
+        // 6. Grupo (@g.us) -> não deve receber pnJid, lidJid nem remoteJidAlt
+        {
+          id: '120363042000000000@g.us',
+          name: 'Grupo Teste',
+          messages: [
+            {
+              key: {
+                remoteJid: '120363042000000000@g.us',
+                fromMe: false,
+                id: 'MSG-GROUP',
+                participant: '111000111@lid',
+              },
+              message: { conversation: 'Oi grupo' },
+              messageTimestamp: 1733010007,
+            },
+          ],
+        },
+      ],
+    })
+
+    // Verifica event.chats preservando pnJid e lidJid
+    const chat1 = event.chats.find((c) => c.id === '333000333@lid')!
+    expect(chat1.pnJid).toBe('5511933333333@s.whatsapp.net')
+    expect(chat1.lidJid).toBe('333000333@lid')
+    expect(chat1.messages?.[0]!.key.remoteJidAlt).toBe('5511933333333@s.whatsapp.net')
+    expect(chat1.messages?.[1]!.key.remoteJidAlt).toBe('5511999990000@s.whatsapp.net')
+
+    const chat2 = event.chats.find((c) => c.id === '111000111@lid')!
+    expect(chat2.pnJid).toBe('5511911111111@s.whatsapp.net')
+    expect(chat2.messages?.[0]!.key.remoteJidAlt).toBe('5511911111111@s.whatsapp.net')
+
+    const chat3 = event.chats.find((c) => c.id === '222000222@lid')!
+    expect(chat3.pnJid).toBe('5511922222222@s.whatsapp.net')
+    expect(chat3.messages?.[0]!.key.remoteJidAlt).toBe('5511922222222@s.whatsapp.net')
+
+    const chat4 = event.chats.find((c) => c.id === '5511944444444@s.whatsapp.net')!
+    expect(chat4.messages?.[0]!.key.remoteJidAlt).toBe('5511944444444@s.whatsapp.net')
+
+    const chat5 = event.chats.find((c) => c.id === '5511955555555@s.whatsapp.net')!
+    expect(chat5.lidJid).toBe('555000555@lid')
+    expect(chat5.messages?.[0]!.key.remoteJidAlt).toBe('555000555@lid')
+
+    const chatGroup = event.chats.find((c) => c.id === '120363042000000000@g.us')!
+    expect(chatGroup.pnJid).toBeUndefined()
+    expect(chatGroup.lidJid).toBeUndefined()
+    expect(chatGroup.messages?.[0]!.key.remoteJidAlt).toBeUndefined()
+
+    // Verifica event.messages com remoteJidAlt propagado
+    const byId = new Map(event.messages.map((m) => [m.key.id, m]))
+    expect(byId.get('MSG-LID-EXPLICIT')?.key.remoteJidAlt).toBe('5511933333333@s.whatsapp.net')
+    expect(byId.get('MSG-KEEP-ALT')?.key.remoteJidAlt).toBe('5511999990000@s.whatsapp.net')
+    expect(byId.get('MSG-LID-MAPPED')?.key.remoteJidAlt).toBe('5511911111111@s.whatsapp.net')
+    expect(byId.get('MSG-LID-RAW-MAP')?.key.remoteJidAlt).toBe('5511922222222@s.whatsapp.net')
+    expect(byId.get('MSG-PN-CONV-LID-MSG')?.key.remoteJidAlt).toBe('5511944444444@s.whatsapp.net')
+    expect(byId.get('MSG-PN-WITH-LID')?.key.remoteJidAlt).toBe('555000555@lid')
+    expect(byId.get('MSG-GROUP')?.key.remoteJidAlt).toBeUndefined()
+
+    // Verifica que mapeamentos descobertos também foram registrados em lidMappings
+    expect(lidMappings).toContainEqual({
+      lid: '444000444@lid',
+      pn: '5511944444444@s.whatsapp.net',
+    })
+    expect(lidMappings).toContainEqual({
+      lid: '333000333@lid',
+      pn: '5511933333333@s.whatsapp.net',
+    })
+  })
+
+  it('deve serializar chunks de HistorySync em fila FIFO, propagando mapeamentos LID <-> PN entre chunks sem travar após erro', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth, syncFullHistory: true })
+
+    const emissionOrder: string[] = []
+    const emittedEvents: MessagingHistorySetEvent[] = []
+    sock.ev.on('lid-mapping.update', (m: LIDPNPair) => {
+      emissionOrder.push(`lid:${m.lid}->${m.pn}`)
+    })
+    sock.ev.on('messaging-history.set', (ev: MessagingHistorySetEvent) => {
+      emissionOrder.push(`history:${ev.syncType}`)
+      emittedEvents.push(ev)
+    })
+
+    // Chunk 1 (INITIAL_BOOTSTRAP via CDN lento): traz apenas phoneNumberToLidMappings
+    const chunk1Raw = encodeHistorySync({
+      syncType: HistorySyncType.INITIAL_BOOTSTRAP,
+      progress: 30,
+      conversations: [],
+      pushnames: [],
+      phoneNumberToLidMappings: [
+        { lidJid: '777000777@lid', pnJid: '5511977777777@s.whatsapp.net' },
+      ],
+    })
+    const chunk1Encrypted = MediaCrypto.encryptMedia(new Uint8Array(deflateSync(chunk1Raw)), 'md-msg-hist')
+
+    let releaseChunk1Download!: () => void
+    const chunk1Gate = new Promise<void>((resolve) => {
+      releaseChunk1Download = resolve
+    })
+
+    const slowFetch = vi.fn(async () => {
+      await chunk1Gate
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          chunk1Encrypted.ciphertext.buffer.slice(
+            chunk1Encrypted.ciphertext.byteOffset,
+            chunk1Encrypted.ciphertext.byteOffset + chunk1Encrypted.ciphertext.byteLength
+          ),
+      }
+    }) as unknown as typeof fetch
+
+    // Chunk 2 (RECENT inline, instantâneo): traz conversa e mensagem em @lid SEM pnJid nem phoneNumberToLidMappings
+    const chunk2Raw = encodeHistorySync({
+      syncType: HistorySyncType.RECENT,
+      progress: 60,
+      conversations: [
+        {
+          id: '777000777@lid',
+          name: 'Contato de Outro Chunk',
+          messages: [
+            {
+              key: { remoteJid: '777000777@lid', fromMe: false, id: 'MSG-CROSS-CHUNK' },
+              message: { conversation: 'Mensagem no chunk 2' },
+              messageTimestamp: 1733020001,
+            },
+          ],
+        },
+      ],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    })
+    const chunk2Compressed = new Uint8Array(deflateSync(chunk2Raw))
+
+    // Chunk 3 (CDN que falha com erro 500) -> não deve travar o Chunk 4
+    const failingFetch = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      statusText: 'Internal Server Error',
+    })) as unknown as typeof fetch
+
+    // Chunk 4 (FULL inline) -> deve executar normalmente após falha do Chunk 3
+    const chunk4Raw = encodeHistorySync({
+      syncType: HistorySyncType.FULL,
+      progress: 100,
+      conversations: [
+        {
+          id: '777000777@lid',
+          messages: [
+            {
+              key: { remoteJid: '777000777@lid', fromMe: true, id: 'MSG-AFTER-ERROR' },
+              message: { conversation: 'Após erro' },
+              messageTimestamp: 1733020002,
+            },
+          ],
+        },
+      ],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    })
+    const chunk4Compressed = new Uint8Array(deflateSync(chunk4Raw))
+
+    // Dispara todos em paralelo sem aguardar
+    const p1 = sock.processHistorySyncNotification(
+      {
+        syncType: HistorySyncType.INITIAL_BOOTSTRAP,
+        mediaKey: chunk1Encrypted.mediaKey,
+        directPath: '/v/t62.7118-24/chunk-1.enc',
+        fileSha256: chunk1Encrypted.fileSha256,
+        fileEncSha256: chunk1Encrypted.fileEncSha256,
+        progress: 30,
+      },
+      { fetchImpl: slowFetch }
+    )
+    const p2 = sock.processHistorySyncNotification({
+      syncType: HistorySyncType.RECENT,
+      progress: 60,
+      initialHistBootstrapInlinePayload: chunk2Compressed,
+    })
+    const p3 = sock.processHistorySyncNotification(
+      {
+        syncType: HistorySyncType.PUSH_NAME,
+        mediaKey: chunk1Encrypted.mediaKey,
+        directPath: '/v/t62.7118-24/chunk-3-fail.enc',
+      },
+      { fetchImpl: failingFetch }
+    )
+    const p4 = sock.processHistorySyncNotification({
+      syncType: HistorySyncType.FULL,
+      progress: 100,
+      initialHistBootstrapInlinePayload: chunk4Compressed,
+    })
+
+    // Antes de liberar o download do Chunk 1, nenhum chunk posterior pode ter sido emitido
+    await new Promise((r) => setTimeout(r, 25))
+    expect(emittedEvents).toHaveLength(0)
+
+    // Libera o Chunk 1 e aguarda todos
+    releaseChunk1Download()
+    const [r1, r2, r3Result, r4] = await Promise.allSettled([p1, p2, p3, p4])
+
+    expect(r1.status).toBe('fulfilled')
+    expect(r2.status).toBe('fulfilled')
+    expect(r3Result.status).toBe('rejected')
+    expect(r4.status).toBe('fulfilled')
+
+    // Ordem estritamente serializada: mapeamento LID do chunk 1 -> chunk 1 -> chunk 2 -> chunk 4
+    expect(emissionOrder).toEqual([
+      'lid:777000777@lid->5511977777777@s.whatsapp.net',
+      `history:${HistorySyncType.INITIAL_BOOTSTRAP}`,
+      `history:${HistorySyncType.RECENT}`,
+      `history:${HistorySyncType.FULL}`,
+    ])
+
+    // Chunk 2 recebeu pnJid no chat e remoteJidAlt na mensagem cruzando com o LIDMappingStore populado pelo Chunk 1
+    const recentEv = emittedEvents[1]!
+    expect(recentEv.chats[0]!.pnJid).toBe('5511977777777@s.whatsapp.net')
+    expect(recentEv.messages[0]!.key.remoteJidAlt).toBe('5511977777777@s.whatsapp.net')
+
+    // Chunk 4 também executou normalmente após o erro do Chunk 3 e recebeu remoteJidAlt
+    const fullEv = emittedEvents[2]!
+    expect(fullEv.messages[0]!.key.id).toBe('MSG-AFTER-ERROR')
+    expect(fullEv.messages[0]!.key.remoteJidAlt).toBe('5511977777777@s.whatsapp.net')
   })
 
   it('deve emitir messages.update (edições e recibos de entrega/leitura) e messages.delete (revogação e clear chat)', async () => {

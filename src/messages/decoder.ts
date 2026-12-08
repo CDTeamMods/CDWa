@@ -109,11 +109,16 @@ export async function decodeIncomingMessageNode(
     decryptionAuthorJid = from
   }
 
+  const senderPnAttr = asNonEmptyString(node.attrs.sender_pn)
+  const senderLidAttr = asNonEmptyString(node.attrs.sender_lid)
+  const recipientPnAttr = asNonEmptyString(node.attrs.recipient_pn)
+  const recipientLidAttr = asNonEmptyString(node.attrs.recipient_lid)
+
   const remoteJidAlt = isGroup
     ? undefined
-    : (asNonEmptyString(node.attrs.sender_pn) ??
-      asNonEmptyString(node.attrs.recipient_pn) ??
-      asNonEmptyString(node.attrs.sender_lid))
+    : fromMe
+      ? (recipientPnAttr ?? recipientLidAttr ?? senderPnAttr ?? senderLidAttr)
+      : (senderPnAttr ?? recipientPnAttr ?? senderLidAttr ?? recipientLidAttr)
   const participantAlt = isGroup
     ? (asNonEmptyString(node.attrs.participant_pn) ?? asNonEmptyString(node.attrs.participant_lid))
     : undefined
@@ -128,28 +133,50 @@ export async function decodeIncomingMessageNode(
   }
 
   // Coleta e persiste automaticamente pares LID <-> PN anunciados nos atributos da stanza
-  const candidateMappings: LIDPNPair[] = []
-  const collectPair = (a?: string, b?: string) => {
+  const collectPair = (target: LIDPNPair[], a?: string, b?: string) => {
     if (!a || !b) return
+    const isNonUser = (jid: string) =>
+      jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+    if (isNonUser(a) || isNonUser(b)) return
     const aIsLid = a.endsWith('@lid')
     const bIsLid = b.endsWith('@lid')
-    if (aIsLid && !bIsLid && !b.endsWith('@g.us')) {
-      candidateMappings.push({ lid: a, pn: b })
-    } else if (bIsLid && !aIsLid && !a.endsWith('@g.us')) {
-      candidateMappings.push({ lid: b, pn: a })
+    if (aIsLid && !bIsLid) {
+      target.push({ lid: a, pn: b })
+    } else if (bIsLid && !aIsLid) {
+      target.push({ lid: b, pn: a })
     }
   }
-  collectPair(remoteJid, remoteJidAlt)
-  collectPair(participant, participantAlt)
+
+  const candidateMappings: LIDPNPair[] = []
+  if (fromMe) {
+    // Em stanzas enviadas por mim, `from` pertence ao próprio remetente (`sender_*`)
+    // e `recipient` (quando presente) pertence ao destinatário (`recipient_*`).
+    collectPair(candidateMappings, from, senderPnAttr)
+    collectPair(candidateMappings, from, senderLidAttr)
+    if (recipientAttr) {
+      collectPair(candidateMappings, recipientAttr, recipientPnAttr)
+      collectPair(candidateMappings, recipientAttr, recipientLidAttr)
+    }
+  } else {
+    collectPair(candidateMappings, remoteJid, remoteJidAlt)
+  }
+  collectPair(candidateMappings, senderLidAttr, senderPnAttr)
+  collectPair(candidateMappings, recipientLidAttr, recipientPnAttr)
+  collectPair(candidateMappings, participant, participantAlt)
 
   let lidMappings: LIDPNPair[] = []
-  if (options.signal && candidateMappings.length > 0) {
+  const persistMappings = async (pairs: LIDPNPair[]) => {
+    if (!options.signal || pairs.length === 0) return
     try {
-      lidMappings = await options.signal.storeLIDPNMappings(candidateMappings)
+      const stored = await options.signal.storeLIDPNMappings(pairs)
+      if (stored.length > 0) {
+        lidMappings.push(...stored)
+      }
     } catch {
-      lidMappings = []
+      // Não bloqueia a decodificação caso o store de LID falhe
     }
   }
+  await persistMappings(candidateMappings)
 
   const upsertType: MessageUpsertType =
     node.attrs.offline !== undefined || node.attrs.category === 'peer' ? 'append' : 'notify'
@@ -230,7 +257,34 @@ export async function decodeIncomingMessageNode(
         // Desempacota `deviceSentMessage` (mensagens enviadas por outro aparelho vinculado da mesma conta)
         if (decodedProto.deviceSentMessage) {
           if (decodedProto.deviceSentMessage.destinationJid) {
-            baseMessage.key.remoteJid = decodedProto.deviceSentMessage.destinationJid
+            const destJid = decodedProto.deviceSentMessage.destinationJid
+            baseMessage.key.remoteJid = destJid
+
+            if (
+              destJid.endsWith('@g.us') ||
+              destJid.endsWith('@broadcast') ||
+              destJid.endsWith('@newsletter')
+            ) {
+              delete baseMessage.key.remoteJidAlt
+            } else if (destJid.endsWith('@lid')) {
+              if (recipientPnAttr) {
+                baseMessage.key.remoteJidAlt = recipientPnAttr
+              } else if (!isSameUser(destJid, meId, meLid)) {
+                delete baseMessage.key.remoteJidAlt
+              }
+            } else {
+              if (recipientLidAttr) {
+                baseMessage.key.remoteJidAlt = recipientLidAttr
+              } else if (!isSameUser(destJid, meId, meLid)) {
+                delete baseMessage.key.remoteJidAlt
+              }
+            }
+
+            const postDecryptMappings: LIDPNPair[] = []
+            collectPair(postDecryptMappings, destJid, recipientPnAttr)
+            collectPair(postDecryptMappings, destJid, recipientLidAttr)
+            collectPair(postDecryptMappings, destJid, baseMessage.key.remoteJidAlt)
+            await persistMappings(postDecryptMappings)
           }
           baseMessage.key.fromMe = true
           if (decodedProto.deviceSentMessage.message) {

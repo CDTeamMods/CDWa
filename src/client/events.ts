@@ -70,6 +70,8 @@ export interface Contact {
 export interface Chat {
   id: string
   name?: string
+  pnJid?: string
+  lidJid?: string
   conversationTimestamp?: number
   unreadCount?: number
   archived?: boolean
@@ -483,21 +485,84 @@ export function parseContactAndChatNotificationNode(
   return result
 }
 
+function isNonUserJid(jid: string): boolean {
+  return jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+}
+
+function normalizePnJid(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || isNonUserJid(trimmed) || trimmed.endsWith('@lid')) return undefined
+  const normalized = normalizeUserJid(trimmed)
+  return normalized.endsWith('@s.whatsapp.net') ? normalized : undefined
+}
+
+function normalizeLidJid(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || isNonUserJid(trimmed)) return undefined
+  if (trimmed.includes('@')) {
+    const [userPart = '', server = ''] = trimmed.split('@')
+    if (server !== 'lid') return undefined
+    const [user = ''] = userPart.split(':')
+    return user ? `${user}@lid` : undefined
+  }
+  const [user = ''] = trimmed.split(':')
+  return user ? `${user}@lid` : undefined
+}
+
 /**
  * Converte um payload `WAHistorySync` decodificado em `MessagingHistorySetEvent` + pares `LID <-> PN`.
  */
 export function buildHistorySyncEvent(
   history: WAHistorySync,
-  notification?: WAHistorySyncNotification
+  notification?: WAHistorySyncNotification,
+  knownLidMappings?: LIDPNPair[]
 ): { event: MessagingHistorySetEvent; lidMappings: LIDPNPair[] } {
   const chats: Chat[] = []
   const messages: WAMessage[] = []
   const contactsMap = new Map<string, Contact>()
   const lidMappings: LIDPNPair[] = []
+  const seenMappings = new Set<string>()
+  const lidToPn = new Map<string, string>()
+  const pnToLid = new Map<string, string>()
+
+  if (knownLidMappings) {
+    for (const pair of knownLidMappings) {
+      const lid = normalizeLidJid(pair.lid)
+      const pn = normalizePnJid(pair.pn)
+      if (!lid || !pn) continue
+      lidToPn.set(lid, pn)
+      pnToLid.set(pn, lid)
+    }
+  }
+
+  const registerMapping = (rawLid?: string, rawPn?: string): void => {
+    const lid = normalizeLidJid(rawLid)
+    const pn = normalizePnJid(rawPn)
+    if (!lid || !pn) return
+    lidToPn.set(lid, pn)
+    pnToLid.set(pn, lid)
+    const pairKey = `${lid}|${pn}`
+    if (!seenMappings.has(pairKey)) {
+      seenMappings.add(pairKey)
+      lidMappings.push({ lid, pn })
+    }
+  }
 
   for (const mapping of history.phoneNumberToLidMappings) {
     if (mapping.lidJid && mapping.pnJid) {
-      lidMappings.push({ lid: mapping.lidJid, pn: mapping.pnJid })
+      registerMapping(mapping.lidJid, mapping.pnJid)
+    }
+  }
+
+  for (const conv of history.conversations) {
+    if (conv.lidJid && conv.pnJid) {
+      registerMapping(conv.lidJid, conv.pnJid)
+    } else if (conv.id.endsWith('@lid') && conv.pnJid) {
+      registerMapping(conv.id, conv.pnJid)
+    } else if (!conv.id.endsWith('@lid') && !isNonUserJid(conv.id) && conv.lidJid) {
+      registerMapping(conv.lidJid, conv.id)
     }
   }
 
@@ -511,34 +576,83 @@ export function buildHistorySyncEvent(
   }
 
   for (const conv of history.conversations) {
-    if (conv.lidJid && conv.pnJid) {
-      lidMappings.push({ lid: conv.lidJid, pn: conv.pnJid })
-    } else if (conv.id.endsWith('@lid') && conv.pnJid) {
-      lidMappings.push({ lid: conv.id, pn: conv.pnJid })
-    } else if (!conv.id.endsWith('@lid') && !conv.id.endsWith('@g.us') && conv.lidJid) {
-      lidMappings.push({ lid: conv.lidJid, pn: conv.id })
-    }
+    const convIsNonUser = isNonUserJid(conv.id)
+    const convIsLid = conv.id.endsWith('@lid')
+    const explicitPnJid = conv.pnJid ? (normalizePnJid(conv.pnJid) ?? conv.pnJid) : undefined
+    const explicitLidJid = conv.lidJid ? (normalizeLidJid(conv.lidJid) ?? conv.lidJid) : undefined
+
+    const convLidKey = convIsLid ? normalizeLidJid(conv.id) : undefined
+    const convPnKey = !convIsNonUser && !convIsLid ? normalizePnJid(conv.id) : undefined
+
+    const chatPnJid = convIsLid
+      ? (explicitPnJid ?? (convLidKey ? lidToPn.get(convLidKey) : undefined))
+      : explicitPnJid
+    const chatLidJid =
+      !convIsNonUser && !convIsLid
+        ? (explicitLidJid ?? (convPnKey ? pnToLid.get(convPnKey) : undefined))
+        : explicitLidJid
+
+    const convPnForMessages = chatPnJid ?? convPnKey
+    const convLidForMessages = chatLidJid ?? convLidKey
+
+    const enrichedMessages: WAMessage[] = conv.messages.map((msg) => {
+      const remoteJid = msg.key.remoteJid || conv.id
+      let remoteJidAlt = msg.key.remoteJidAlt
+
+      if (!remoteJidAlt && remoteJid && !isNonUserJid(remoteJid)) {
+        if (remoteJid.endsWith('@lid')) {
+          const msgLidKey = normalizeLidJid(remoteJid)
+          const resolvedPn = (msgLidKey ? lidToPn.get(msgLidKey) : undefined) ?? convPnForMessages
+          if (resolvedPn) {
+            remoteJidAlt = resolvedPn
+            registerMapping(remoteJid, resolvedPn)
+          }
+        } else {
+          const msgPnKey = normalizePnJid(remoteJid)
+          const resolvedLid = (msgPnKey ? pnToLid.get(msgPnKey) : undefined) ?? convLidForMessages
+          if (resolvedLid) {
+            remoteJidAlt = resolvedLid
+            registerMapping(resolvedLid, remoteJid)
+          }
+        }
+      }
+
+      if (remoteJid === msg.key.remoteJid && remoteJidAlt === msg.key.remoteJidAlt) {
+        return msg
+      }
+
+      return {
+        ...msg,
+        key: {
+          ...msg.key,
+          remoteJid,
+          ...(remoteJidAlt ? { remoteJidAlt } : {}),
+        },
+      }
+    })
 
     chats.push({
       id: conv.id,
       ...(conv.name ? { name: conv.name } : {}),
+      ...(chatPnJid ? { pnJid: chatPnJid } : {}),
+      ...(chatLidJid ? { lidJid: chatLidJid } : {}),
       ...(conv.conversationTimestamp !== undefined
         ? { conversationTimestamp: conv.conversationTimestamp }
         : {}),
       ...(conv.unreadCount !== undefined ? { unreadCount: conv.unreadCount } : {}),
       ...(conv.archived !== undefined ? { archived: conv.archived } : {}),
-      ...(conv.messages.length > 0 ? { messages: conv.messages } : {}),
+      ...(enrichedMessages.length > 0 ? { messages: enrichedMessages } : {}),
     })
 
-    if (!conv.id.endsWith('@g.us') && (conv.name || conv.pnJid || conv.lidJid)) {
+    if (!convIsNonUser && (conv.name || chatPnJid || chatLidJid)) {
       const existing = contactsMap.get(conv.id) ?? { id: conv.id }
       if (conv.name) existing.name = conv.name
-      if (conv.pnJid) existing.phoneNumber = conv.pnJid
-      if (conv.lidJid) existing.lid = conv.lidJid
+      if (chatPnJid) existing.phoneNumber = chatPnJid
+      if (chatLidJid) existing.lid = chatLidJid
       contactsMap.set(conv.id, existing)
     }
 
-    for (const msg of conv.messages) {
+    for (const msg of enrichedMessages) {
       messages.push(msg)
     }
   }

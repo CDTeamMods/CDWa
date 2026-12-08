@@ -328,6 +328,104 @@ describe('messages.upsert E2EE Signal Decryption & Protobuf Decoding', () => {
     expect(event.messages[0]!.message?.conversation).toBe('Mensagem enviada pelo meu celular')
   })
 
+  it('deve ler recipient_lid em remoteJidAlt e registrar mapeamento LID <-> PN após desempacotar deviceSentMessage', async () => {
+    const phoneDir = await createTempDir()
+    const webDir = await createTempDir()
+    const phoneAuth = await useSecureAuthState(phoneDir)
+    const webAuth = await useSecureAuthState(webDir)
+
+    const myPhoneJid = '5511777777777:0@s.whatsapp.net'
+    const myWebJid = '5511777777777:12@s.whatsapp.net'
+    const peer1Lid = '888111222@lid'
+    const peer1Pn = '5511666666666@s.whatsapp.net'
+    const peer2Lid = '999333444@lid'
+    const peer2Pn = '5511555555555@s.whatsapp.net'
+
+    const phoneSignal = new SignalEngine(phoneAuth.keys, phoneAuth.creds)
+    const webSock = makeWASocket({ auth: webAuth })
+    await webSock.updateCreds({ registered: true, me: { id: myWebJid } })
+
+    const webBundle = {
+      registrationId: webAuth.creds.registrationId,
+      identityKey: webAuth.creds.signedIdentityKey.public,
+      signedPreKey: {
+        keyId: webAuth.creds.signedPreKey.keyId,
+        public: webAuth.creds.signedPreKey.public,
+      },
+    }
+
+    const lidEvents: Array<{ lid: string; pn: string }> = []
+    webSock.ev.on('lid-mapping.update', (m: { lid: string; pn: string }) => lidEvents.push(m))
+
+    // Caso 1: deviceSentMessage com destinationJid em @lid e stanza com recipient_pn (sem attr recipient)
+    const dsm1Payload = padRandomMax16(
+      encodeWAMessage({
+        deviceSentMessage: {
+          destinationJid: peer1Lid,
+          message: { conversation: 'Enviada para peer1 em LID' },
+        },
+      })
+    )
+    const enc1 = await phoneSignal.encryptMessage(myWebJid, dsm1Payload, webBundle)
+
+    const upsert1Promise = waitForUpsert(webSock)
+    webSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: 'DSM-LID-1',
+          from: myPhoneJid,
+          recipient_pn: peer1Pn,
+          t: 1733000310,
+        },
+        [BinaryProtocol.createNode('enc', { type: 'pkmsg', v: '2' }, enc1.ciphertext)]
+      )
+    )
+
+    const event1 = await upsert1Promise
+    expect(event1.messages[0]!.key.fromMe).toBe(true)
+    expect(event1.messages[0]!.key.remoteJid).toBe(peer1Lid)
+    expect(event1.messages[0]!.key.remoteJidAlt).toBe(peer1Pn)
+    expect(lidEvents).toContainEqual({ lid: peer1Lid, pn: peer1Pn })
+    expect(await webSock.signal!.lidMapping.getPNForLID(peer1Lid)).toBe(peer1Pn)
+
+    // Caso 2: deviceSentMessage com destinationJid em @s.whatsapp.net e stanza com recipient_lid (sem attr recipient)
+    const dsm2Payload = padRandomMax16(
+      encodeWAMessage({
+        deviceSentMessage: {
+          destinationJid: peer2Pn,
+          message: { conversation: 'Enviada para peer2 em PN' },
+        },
+      })
+    )
+    const enc2 = await phoneSignal.encryptMessage(myWebJid, dsm2Payload)
+
+    const upsert2Promise = waitForUpsert(webSock)
+    webSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: 'DSM-LID-2',
+          from: myPhoneJid,
+          recipient_lid: peer2Lid,
+          t: 1733000320,
+        },
+        [BinaryProtocol.createNode('enc', { type: 'msg', v: '2' }, enc2.ciphertext)]
+      )
+    )
+
+    const event2 = await upsert2Promise
+    expect(event2.messages[0]!.key.fromMe).toBe(true)
+    expect(event2.messages[0]!.key.remoteJid).toBe(peer2Pn)
+    expect(event2.messages[0]!.key.remoteJidAlt).toBe(peer2Lid)
+    expect(lidEvents).toContainEqual({ lid: peer2Lid, pn: peer2Pn })
+    expect(await webSock.signal!.lidMapping.getPNForLID(peer2Lid)).toBe(peer2Pn)
+    // Garante que `from` (meu próprio número) NÃO foi mapeado erroneamente para o `recipient_lid` do peer
+    expect(await webSock.signal!.lidMapping.getLIDForPN(myPhoneJid)).toBeNull()
+  })
+
   it('deve emitir stub MessageStubType.CIPHERTEXT estruturado quando a decriptação Signal falhar', async () => {
     const dir = await createTempDir()
     const auth = await useSecureAuthState(dir)
