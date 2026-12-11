@@ -178,17 +178,27 @@ sock.on('messages.upsert', ({ messages, type }) => {
 
       <h3>Download e Decriptação de Mídias Recebidas 📥</h3>
       <p>
-        Para baixar e descriptografar imagens, vídeos, áudios, documentos ou figurinhas recebidas (com verificação automática de HMAC-SHA256, SHA-256 e AES-256-CBC), utilize <code>downloadMediaMessage</code> ou <code>downloadContentFromMessage</code>:
+        Para baixar e descriptografar imagens, vídeos, áudios, documentos ou figurinhas recebidas (com verificação automática de HMAC-SHA256, SHA-256 e AES-256-CBC), utilize <code>downloadMediaMessage</code> ou <code>downloadContentFromMessage</code>. Ambas aceitam opções opcionais de resiliência (<code>maxRetries</code>, <code>retryDelayMs</code>, <code>mediaConn</code> e <code>refreshMediaConn</code>) para retry com backoff exponencial e fallback entre hosts da CDN:
       </p>
-      <pre><code>import { downloadMediaMessage, downloadContentFromMessage } from '@cdteam/cdwa'
+      <pre><code>import {
+  downloadMediaMessage,
+  downloadContentFromMessage,
+  downloadAudioStickerMedia,
+} from '@cdteam/cdwa'
 
-// Opção A: direto como Buffer a partir do WAMessage (desembrulha viewOnce/ephemeral automaticamente)
+// Opção A: direto como Buffer a partir do WAMessage (desembrulha viewOnce/ephemeral/audioSticker automaticamente)
 const buffer = await downloadMediaMessage(msg, 'buffer')
 
 // Opção B: como Stream a partir de uma mídia específica
 const stream = await downloadContentFromMessage(msg.message.imageMessage, 'image')
 const chunks = []
-for await (const chunk of stream) chunks.push(chunk)</code></pre>
+for await (const chunk of stream) chunks.push(chunk)
+
+// Opção C: baixar WebP + áudio Ogg/Opus de uma figurinha com som recebida
+if (msg.message?.audioStickerMessage) {
+  const { sticker, audio } = await downloadAudioStickerMedia(msg)
+  console.log('WebP bytes:', sticker.length, 'Áudio bytes:', audio.length)
+}</code></pre>
 
       <h2>3. creds.update</h2>
       <p>
@@ -252,7 +262,7 @@ const reqId = await sock.fetchMessageHistory(
         Todos os eventos abaixo podem ser assinados tanto por <code>sock.on(...)</code> quanto por <code>sock.ev.on(...)</code> (alias de compatibilidade):
       </p>
       <p>
-        Os chunks de <code>HistorySync</code> são processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code>, e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> cruzando com a conversa, <code>phoneNumberToLidMappings</code> e o <code>lidMapping</code> persistido.
+        Os chunks de <code>HistorySync</code> são baixados da CDN com <strong>retry/backoff exponencial e fallback automático via <code>media_conn</code></strong> (enviando <code>&lt;receipt type="peer_msg"&gt;</code> apenas após a conclusão do download) e processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code> (sem duplicar mensagens dentro de <code>chat.messages</code> — todas vêm em <code>event.messages</code>), e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> em conversas diretas e <code>key.participantAlt</code> em grupos (<code>@g.us</code>). O campo <code>isLatest: true</code> é emitido apenas ao concluir a fase final configurada (<code>FULL</code> quando <code>syncFullHistory: true</code>, ou <code>RECENT</code> por padrão).
       </p>
       <pre><code>import makeWASocket, { HistorySyncType } from '@cdteam/cdwa'
 
@@ -263,16 +273,16 @@ const sock = makeWASocket({
 })
 
 // Histórico inicial, recente ou sob demanda (chats, contatos e mensagens)
-sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progress }) => {
-  console.log(`📚 Histórico [${syncType}] (${progress}%): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
+sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progress, isLatest }) => {
+  console.log(`📚 Histórico [${syncType}] (${progress}%, isLatest=${Boolean(isLatest)}): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
   for (const chat of chats) {
     if (chat.pnJid || chat.lidJid) {
       console.log(`💬 Chat ${chat.id} (pnJid=${chat.pnJid}, lidJid=${chat.lidJid})`)
     }
   }
   for (const msg of messages) {
-    if (msg.key.remoteJidAlt) {
-      console.log(`🔗 Msg ${msg.key.id}: ${msg.key.remoteJid} (alt: ${msg.key.remoteJidAlt})`)
+    if (msg.key.remoteJidAlt || msg.key.participantAlt) {
+      console.log(`🔗 Msg ${msg.key.id}: alt=${msg.key.remoteJidAlt ?? msg.key.participantAlt}`)
     }
   }
 })

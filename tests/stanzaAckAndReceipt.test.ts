@@ -8,6 +8,7 @@ import makeWASocket, {
   BinaryProtocol,
   CryptoEngine,
   HistorySyncType,
+  MediaCrypto,
   MessageStubType,
   ProtocolMessageType,
   buildAckNode,
@@ -30,6 +31,7 @@ async function createTempDir(): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await fs.rm(dir, { recursive: true, force: true })
@@ -634,5 +636,175 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
         type: 'media',
       },
     })
+  })
+
+  it('deve enviar <receipt type="peer_msg"> somente após conclusão do download de HISTORY_SYNC_NOTIFICATION e omitir em falha permanente', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const myWebJid = '5511777777777:12@s.whatsapp.net'
+    const myPhoneJid = '5511777777777:0@s.whatsapp.net'
+
+    const sock = makeWASocket({ auth, syncFullHistory: true })
+    await sock.updateCreds({ registered: true, me: { id: myWebJid } })
+    const sent = captureSentNodes(sock)
+
+    const rawHistory = encodeHistorySync({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      conversations: [
+        {
+          id: '5511999991111@s.whatsapp.net',
+          name: 'Contato Histórico',
+          messages: [
+            {
+              key: { remoteJid: '5511999991111@s.whatsapp.net', fromMe: false, id: 'HS-DEFERRED-1' },
+              message: { conversation: 'Baixado da CDN' },
+              messageTimestamp: 1733040000,
+            },
+          ],
+        },
+      ],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    })
+    const encryptedHist = MediaCrypto.encryptMedia(new Uint8Array(deflateSync(rawHistory)), 'md-msg-hist')
+
+    // 1. Download controlado por gate: <ack> imediato, <receipt type="peer_msg"> só após download concluir
+    let releaseDownload!: () => void
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve
+    })
+    const gatedFetch = vi.fn(async () => {
+      await downloadGate
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          encryptedHist.ciphertext.buffer.slice(
+            encryptedHist.ciphertext.byteOffset,
+            encryptedHist.ciphertext.byteOffset + encryptedHist.ciphertext.byteLength
+          ),
+      } as Response
+    }) as unknown as typeof fetch
+
+    vi.stubGlobal('fetch', gatedFetch)
+
+    const histPromise = new Promise<MessagingHistorySetEvent>((resolve) =>
+      sock.once('messaging-history.set', resolve)
+    )
+
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        { id: 'PEER-CDN-OK', from: myPhoneJid, category: 'peer', type: 'text' },
+        [
+          BinaryProtocol.createNode(
+            'plaintext',
+            {},
+            encodeWAMessage({
+              protocolMessage: {
+                type: ProtocolMessageType.HISTORY_SYNC_NOTIFICATION,
+                historySyncNotification: {
+                  syncType: HistorySyncType.RECENT,
+                  progress: 100,
+                  mediaKey: encryptedHist.mediaKey,
+                  directPath: '/v/t62.7118-24/deferred-receipt.enc',
+                  fileSha256: encryptedHist.fileSha256,
+                  fileEncSha256: encryptedHist.fileEncSha256,
+                },
+              },
+            })
+          ),
+        ]
+      )
+    )
+
+    // Aguarda handleIncomingMessage enfileirar e iniciar o fetch
+    await new Promise((r) => setTimeout(r, 30))
+    expect(gatedFetch).toHaveBeenCalledTimes(1)
+    // Apenas <ack> foi enviado; <receipt type="peer_msg"> NÃO foi enviado antes do download terminar
+    expect(sent).toEqual([
+      { tag: 'ack', attrs: { id: 'PEER-CDN-OK', to: myPhoneJid, class: 'message' } },
+    ])
+
+    // Libera download e aguarda evento de histórico
+    releaseDownload()
+    const histEv = await histPromise
+    expect(histEv.messages[0]!.key.id).toBe('HS-DEFERRED-1')
+
+    expect(sent).toEqual([
+      { tag: 'ack', attrs: { id: 'PEER-CDN-OK', to: myPhoneJid, class: 'message' } },
+      { tag: 'receipt', attrs: { id: 'PEER-CDN-OK', to: myPhoneJid, type: 'peer_msg' } },
+    ])
+
+    // 2. Falha permanente (erro determinístico de HMAC): envia <ack>, emite 'error' e NÃO envia <receipt type="peer_msg">
+    const tampered = new Uint8Array(encryptedHist.ciphertext)
+    tampered[0] = tampered[0]! ^ 0xff
+    const badFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () =>
+        tampered.buffer.slice(tampered.byteOffset, tampered.byteOffset + tampered.byteLength),
+    })) as unknown as typeof fetch
+    vi.stubGlobal('fetch', badFetch)
+
+    const errorPromise = new Promise<Error>((resolve) => sock.once('error', resolve))
+    const failingStanza = BinaryProtocol.createNode(
+      'message',
+      { id: 'PEER-CDN-FAIL', from: myPhoneJid, category: 'peer', type: 'text' },
+      [
+        BinaryProtocol.createNode(
+          'plaintext',
+          {},
+          encodeWAMessage({
+            protocolMessage: {
+              type: ProtocolMessageType.HISTORY_SYNC_NOTIFICATION,
+              historySyncNotification: {
+                syncType: HistorySyncType.RECENT,
+                progress: 100,
+                mediaKey: encryptedHist.mediaKey,
+                directPath: '/v/t62.7118-24/failing-receipt.enc',
+              },
+            },
+          })
+        ),
+      ]
+    )
+
+    sock.socket.emit('node', failingStanza)
+    const err = await errorPromise
+    expect(err.message).toContain('Media HMAC verification failed')
+
+    // Apenas <ack> foi enviado para PEER-CDN-FAIL; nenhum <receipt type="peer_msg">
+    expect(sent.slice(2)).toEqual([
+      { tag: 'ack', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, class: 'message' } },
+    ])
+
+    // Como NÃO foi marcado como processado após falha, reentrega posterior com CDN saudável deve processar e enviar <receipt type="peer_msg">
+    const okFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () =>
+        encryptedHist.ciphertext.buffer.slice(
+          encryptedHist.ciphertext.byteOffset,
+          encryptedHist.ciphertext.byteOffset + encryptedHist.ciphertext.byteLength
+        ),
+    })) as unknown as typeof fetch
+    vi.stubGlobal('fetch', okFetch)
+
+    const retryHistPromise = new Promise<MessagingHistorySetEvent>((resolve) =>
+      sock.once('messaging-history.set', resolve)
+    )
+    sock.socket.emit('node', failingStanza)
+    const retryEv = await retryHistPromise
+    expect(retryEv.messages[0]!.key.id).toBe('HS-DEFERRED-1')
+
+    expect(sent.slice(3)).toEqual([
+      { tag: 'ack', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, class: 'message' } },
+      { tag: 'receipt', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, type: 'peer_msg' } },
+    ])
+
+    vi.unstubAllGlobals()
   })
 })

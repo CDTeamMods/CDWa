@@ -206,6 +206,10 @@ export interface WAStickerMessage {
   mediaKeyTimestamp?: number
   isAnimated?: boolean
   contextInfo?: WAContextInfo
+  /** Emojis associados à figurinha (campo Protobuf 25) */
+  emojis?: string
+  /** Áudio embutido para figurinhas com som (campo Protobuf 26) */
+  audioMessage?: WAAudioMessage
 }
 
 export interface WAHistorySyncOnDemandRequest {
@@ -273,6 +277,291 @@ export interface WAFutureProofMessage {
   message?: WAMessageContent
 }
 
+export interface WALiveLocationMessage {
+  degreesLatitude?: number
+  degreesLongitude?: number
+  accuracyInMeters?: number
+  speedInMps?: number
+  degreesClockwiseFromMagneticNorth?: number
+  caption?: string
+  sequenceNumber?: number
+  timeOffset?: number
+  jpegThumbnail?: Uint8Array
+  contextInfo?: WAContextInfo
+}
+
+export interface WAHydratedQuickReplyButton {
+  displayText?: string
+  id?: string
+}
+
+export interface WAHydratedURLButton {
+  displayText?: string
+  url?: string
+}
+
+export interface WAHydratedCallButton {
+  displayText?: string
+  phoneNumber?: string
+}
+
+export interface WAHydratedTemplateButton {
+  quickReplyButton?: WAHydratedQuickReplyButton
+  urlButton?: WAHydratedURLButton
+  callButton?: WAHydratedCallButton
+  index?: number
+}
+
+export interface WAFourRowTemplate {
+  documentMessage?: WADocumentMessage
+  imageMessage?: WAImageMessage
+  videoMessage?: WAVideoMessage
+  locationMessage?: WALocationMessage
+}
+
+export interface WAHydratedFourRowTemplate {
+  documentMessage?: WADocumentMessage
+  hydratedTitleText?: string
+  imageMessage?: WAImageMessage
+  videoMessage?: WAVideoMessage
+  locationMessage?: WALocationMessage
+  hydratedContentText?: string
+  hydratedFooterText?: string
+  hydratedButtons?: WAHydratedTemplateButton[]
+  templateId?: string
+}
+
+export interface WATemplateMessage {
+  fourRowTemplate?: WAFourRowTemplate
+  hydratedFourRowTemplate?: WAHydratedFourRowTemplate
+  contextInfo?: WAContextInfo
+  hydratedTemplate?: WAHydratedFourRowTemplate
+  interactiveMessageTemplate?: WAInteractiveMessage
+  templateId?: string
+}
+
+export interface WAGroupInviteMessage {
+  groupJid?: string
+  inviteCode?: string
+  inviteExpiration?: number
+  groupName?: string
+  jpegThumbnail?: Uint8Array
+  caption?: string
+  contextInfo?: WAContextInfo
+  groupType?: number
+}
+
+export interface WATemplateButtonReplyMessage {
+  selectedId?: string
+  selectedDisplayText?: string
+  contextInfo?: WAContextInfo
+  selectedIndex?: number
+}
+
+export interface WAProductSnapshot {
+  productImage?: WAImageMessage
+  productId?: string
+  title?: string
+  description?: string
+  currencyCode?: string
+  priceAmount1000?: number
+  retailerId?: string
+  url?: string
+  productImageCount?: number
+  firstImageId?: string
+  salePriceAmount1000?: number
+}
+
+export interface WACatalogSnapshot {
+  catalogImage?: WAImageMessage
+  title?: string
+  description?: string
+}
+
+export interface WAProductMessage {
+  product?: WAProductSnapshot
+  businessOwnerJid?: string
+  catalog?: WACatalogSnapshot
+  body?: string
+  footer?: string
+  contextInfo?: WAContextInfo
+}
+
+export interface WAListRow {
+  title?: string
+  description?: string
+  rowId?: string
+}
+
+export interface WAListSection {
+  title?: string
+  rows?: WAListRow[]
+}
+
+export interface WAListMessage {
+  title?: string
+  description?: string
+  buttonText?: string
+  listType?: number
+  sections?: WAListSection[]
+  footerText?: string
+  contextInfo?: WAContextInfo
+}
+
+export interface WAOrderMessage {
+  orderId?: string
+  thumbnail?: Uint8Array
+  itemCount?: number
+  status?: number
+  surface?: number
+  message?: string
+  orderTitle?: string
+  sellerJid?: string
+  token?: string
+  totalAmount1000?: number
+  totalCurrencyCode?: string
+  contextInfo?: WAContextInfo
+}
+
+export interface WAListSingleSelectReply {
+  selectedRowId?: string
+}
+
+export interface WAListResponseMessage {
+  title?: string
+  listType?: number
+  singleSelectReply?: WAListSingleSelectReply
+  contextInfo?: WAContextInfo
+  description?: string
+}
+
+export interface WAButtonText {
+  displayText?: string
+}
+
+export interface WAButtonNativeFlowInfo {
+  name?: string
+  paramsJson?: string
+}
+
+export interface WAButton {
+  buttonId?: string
+  buttonText?: WAButtonText
+  type?: number
+  nativeFlowInfo?: WAButtonNativeFlowInfo
+}
+
+export interface WAButtonsMessage {
+  documentMessage?: WADocumentMessage
+  text?: string
+  imageMessage?: WAImageMessage
+  videoMessage?: WAVideoMessage
+  locationMessage?: WALocationMessage
+  contentText?: string
+  footerText?: string
+  contextInfo?: WAContextInfo
+  buttons?: WAButton[]
+  headerType?: number
+}
+
+export interface WAButtonsResponseMessage {
+  selectedButtonId?: string
+  selectedDisplayText?: string
+  contextInfo?: WAContextInfo
+  type?: number
+}
+
+export interface WAInteractiveMessageHeader {
+  title?: string
+  subtitle?: string
+  documentMessage?: WADocumentMessage
+  imageMessage?: WAImageMessage
+  hasMediaAttachment?: boolean
+  jpegThumbnail?: Uint8Array
+  videoMessage?: WAVideoMessage
+  locationMessage?: WALocationMessage
+  productMessage?: WAProductMessage
+}
+
+export interface WAInteractiveMessageBody {
+  text?: string
+}
+
+export interface WAInteractiveMessageFooter {
+  text?: string
+}
+
+export interface WANativeFlowButton {
+  name?: string
+  buttonParamsJson?: string
+}
+
+export interface WANativeFlowMessage {
+  buttons?: WANativeFlowButton[]
+  messageParamsJson?: string
+  messageVersion?: number
+}
+
+export interface WACarouselMessage {
+  cards?: WAInteractiveMessage[]
+  messageVersion?: number
+}
+
+export interface WAInteractiveMessage {
+  header?: WAInteractiveMessageHeader
+  body?: WAInteractiveMessageBody
+  footer?: WAInteractiveMessageFooter
+  nativeFlowMessage?: WANativeFlowMessage
+  carouselMessage?: WACarouselMessage
+  contextInfo?: WAContextInfo
+}
+
+export interface WAInteractiveResponseBody {
+  text?: string
+  format?: number
+}
+
+export interface WANativeFlowResponseMessage {
+  name?: string
+  paramsJson?: string
+  version?: number
+}
+
+export interface WAInteractiveResponseMessage {
+  body?: WAInteractiveResponseBody
+  nativeFlowResponseMessage?: WANativeFlowResponseMessage
+  contextInfo?: WAContextInfo
+}
+
+export interface WAPollOption {
+  optionName?: string
+}
+
+export interface WAPollCreationMessage {
+  encKey?: Uint8Array
+  name?: string
+  options?: WAPollOption[]
+  selectableOptionsCount?: number
+  contextInfo?: WAContextInfo
+}
+
+export interface WAPollEncValue {
+  encPayload?: Uint8Array
+  encIv?: Uint8Array
+}
+
+export interface WAPollUpdateMessage {
+  pollCreationMessageKey?: Partial<WAMessageKey>
+  vote?: WAPollEncValue
+  senderTimestampMs?: number
+}
+
+export interface WAAlbumMessage {
+  expectedImageCount?: number
+  expectedVideoCount?: number
+  contextInfo?: WAContextInfo
+}
+
 /**
  * Representação estruturada do Protobuf `WAProto.Message` decodificado após a decriptação E2EE.
  */
@@ -288,16 +577,35 @@ export interface WAMessageContent {
   videoMessage?: WAVideoMessage
   protocolMessage?: WAProtocolMessage
   contactsArrayMessage?: WAContactsArrayMessage
+  liveLocationMessage?: WALiveLocationMessage
+  templateMessage?: WATemplateMessage
   stickerMessage?: WAStickerMessage
+  groupInviteMessage?: WAGroupInviteMessage
+  templateButtonReplyMessage?: WATemplateButtonReplyMessage
+  productMessage?: WAProductMessage
   deviceSentMessage?: WADeviceSentMessage
-  ephemeralMessage?: WAFutureProofMessage
-  reactionMessage?: WAReactionMessage
-  documentWithCaptionMessage?: WAFutureProofMessage
+  listMessage?: WAListMessage
   viewOnceMessage?: WAFutureProofMessage
+  orderMessage?: WAOrderMessage
+  listResponseMessage?: WAListResponseMessage
+  ephemeralMessage?: WAFutureProofMessage
+  buttonsMessage?: WAButtonsMessage
+  buttonsResponseMessage?: WAButtonsResponseMessage
+  interactiveMessage?: WAInteractiveMessage
+  reactionMessage?: WAReactionMessage
+  interactiveResponseMessage?: WAInteractiveResponseMessage
+  pollCreationMessage?: WAPollCreationMessage
+  pollUpdateMessage?: WAPollUpdateMessage
+  documentWithCaptionMessage?: WAFutureProofMessage
   viewOnceMessageV2?: WAFutureProofMessage
-  viewOnceMessageV2Extension?: WAFutureProofMessage
-  ptvMessage?: WAVideoMessage
   editedMessage?: WAFutureProofMessage
+  viewOnceMessageV2Extension?: WAFutureProofMessage
+  pollCreationMessageV2?: WAPollCreationMessage
+  pollCreationMessageV3?: WAPollCreationMessage
+  ptvMessage?: WAVideoMessage
+  albumMessage?: WAAlbumMessage
+  /** Envelope FutureProof para figurinhas com áudio (campo Protobuf 134) */
+  audioStickerMessage?: WAFutureProofMessage
 }
 
 /**
@@ -448,6 +756,47 @@ function encodeContactMessage(msg: WAContactMessage): Uint8Array {
   return writer.finish()
 }
 
+function decodeAudioMessage(bytes: Uint8Array): WAAudioMessage {
+  const sub = protobuf.Reader.create(bytes)
+  const aud: WAAudioMessage = {}
+  while (sub.pos < sub.len) {
+    const st = sub.uint32()
+    const sf = st >>> 3
+    const sw = st & 7
+    if (sf === 1 && sw === 2) aud.url = sub.string()
+    else if (sf === 2 && sw === 2) aud.mimetype = sub.string()
+    else if (sf === 3 && sw === 2) aud.fileSha256 = new Uint8Array(sub.bytes())
+    else if (sf === 4 && sw === 0) aud.fileLength = readUint64AsNumber(sub)
+    else if (sf === 5 && sw === 0) aud.seconds = sub.uint32()
+    else if (sf === 6 && sw === 0) aud.ptt = sub.bool()
+    else if (sf === 7 && sw === 2) aud.mediaKey = new Uint8Array(sub.bytes())
+    else if (sf === 8 && sw === 2) aud.fileEncSha256 = new Uint8Array(sub.bytes())
+    else if (sf === 9 && sw === 2) aud.directPath = sub.string()
+    else if (sf === 10 && sw === 0) aud.mediaKeyTimestamp = readInt64AsNumber(sub)
+    else if (sf === 17 && sw === 2) aud.contextInfo = decodeContextInfo(sub.bytes())
+    else if (sf === 19 && sw === 2) aud.waveform = new Uint8Array(sub.bytes())
+    else sub.skipType(sw)
+  }
+  return aud
+}
+
+function encodeAudioMessage(aud: WAAudioMessage): Uint8Array {
+  const sub = protobuf.Writer.create()
+  if (aud.url !== undefined) sub.uint32(10).string(aud.url)
+  if (aud.mimetype !== undefined) sub.uint32(18).string(aud.mimetype)
+  if (aud.fileSha256 !== undefined) sub.uint32(26).bytes(aud.fileSha256)
+  if (aud.fileLength !== undefined) sub.uint32(32).uint64(aud.fileLength)
+  if (aud.seconds !== undefined) sub.uint32(40).uint32(aud.seconds)
+  if (aud.ptt !== undefined) sub.uint32(48).bool(aud.ptt)
+  if (aud.mediaKey !== undefined) sub.uint32(58).bytes(aud.mediaKey)
+  if (aud.fileEncSha256 !== undefined) sub.uint32(66).bytes(aud.fileEncSha256)
+  if (aud.directPath !== undefined) sub.uint32(74).string(aud.directPath)
+  if (aud.mediaKeyTimestamp !== undefined) sub.uint32(80).int64(aud.mediaKeyTimestamp)
+  if (aud.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(aud.contextInfo))
+  if (aud.waveform !== undefined) sub.uint32(154).bytes(aud.waveform)
+  return sub.finish()
+}
+
 function decodeVideoMessage(bytes: Uint8Array): WAVideoMessage {
   const reader = protobuf.Reader.create(bytes)
   const msg: WAVideoMessage = {}
@@ -497,6 +846,1131 @@ function encodeVideoMessage(msg: WAVideoMessage): Uint8Array {
   return writer.finish()
 }
 
+function decodeImageMessage(bytes: Uint8Array): WAImageMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const img: WAImageMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) img.url = reader.string()
+    else if (field === 2 && wire === 2) img.mimetype = reader.string()
+    else if (field === 3 && wire === 2) img.caption = reader.string()
+    else if (field === 4 && wire === 2) img.fileSha256 = new Uint8Array(reader.bytes())
+    else if (field === 5 && wire === 0) img.fileLength = readUint64AsNumber(reader)
+    else if (field === 6 && wire === 0) img.height = reader.uint32()
+    else if (field === 7 && wire === 0) img.width = reader.uint32()
+    else if (field === 8 && wire === 2) img.mediaKey = new Uint8Array(reader.bytes())
+    else if (field === 9 && wire === 2) img.fileEncSha256 = new Uint8Array(reader.bytes())
+    else if (field === 11 && wire === 2) img.directPath = reader.string()
+    else if (field === 12 && wire === 0) img.mediaKeyTimestamp = readInt64AsNumber(reader)
+    else if (field === 16 && wire === 2) img.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 17 && wire === 2) img.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 25 && wire === 0) img.viewOnce = reader.bool()
+    else reader.skipType(wire)
+  }
+  return img
+}
+
+function encodeImageMessage(img: WAImageMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (img.url !== undefined) writer.uint32(10).string(img.url)
+  if (img.mimetype !== undefined) writer.uint32(18).string(img.mimetype)
+  if (img.caption !== undefined) writer.uint32(26).string(img.caption)
+  if (img.fileSha256 !== undefined) writer.uint32(34).bytes(img.fileSha256)
+  if (img.fileLength !== undefined) writer.uint32(40).uint64(img.fileLength)
+  if (img.height !== undefined) writer.uint32(48).uint32(img.height)
+  if (img.width !== undefined) writer.uint32(56).uint32(img.width)
+  if (img.mediaKey !== undefined) writer.uint32(66).bytes(img.mediaKey)
+  if (img.fileEncSha256 !== undefined) writer.uint32(74).bytes(img.fileEncSha256)
+  if (img.directPath !== undefined) writer.uint32(90).string(img.directPath)
+  if (img.mediaKeyTimestamp !== undefined) writer.uint32(96).int64(img.mediaKeyTimestamp)
+  if (img.jpegThumbnail !== undefined) writer.uint32(130).bytes(img.jpegThumbnail)
+  if (img.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(img.contextInfo))
+  if (img.viewOnce !== undefined) writer.uint32(200).bool(img.viewOnce)
+  return writer.finish()
+}
+
+function decodeLocationMessage(bytes: Uint8Array): WALocationMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const loc: WALocationMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 1) loc.degreesLatitude = reader.double()
+    else if (field === 2 && wire === 1) loc.degreesLongitude = reader.double()
+    else if (field === 3 && wire === 2) loc.name = reader.string()
+    else if (field === 4 && wire === 2) loc.address = reader.string()
+    else if (field === 5 && wire === 2) loc.url = reader.string()
+    else if (field === 16 && wire === 2) loc.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 17 && wire === 2) loc.contextInfo = decodeContextInfo(reader.bytes())
+    else reader.skipType(wire)
+  }
+  return loc
+}
+
+function encodeLocationMessage(loc: WALocationMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (loc.degreesLatitude !== undefined) writer.uint32(9).double(loc.degreesLatitude)
+  if (loc.degreesLongitude !== undefined) writer.uint32(17).double(loc.degreesLongitude)
+  if (loc.name !== undefined) writer.uint32(26).string(loc.name)
+  if (loc.address !== undefined) writer.uint32(34).string(loc.address)
+  if (loc.url !== undefined) writer.uint32(42).string(loc.url)
+  if (loc.jpegThumbnail !== undefined) writer.uint32(130).bytes(loc.jpegThumbnail)
+  if (loc.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(loc.contextInfo))
+  return writer.finish()
+}
+
+function decodeDocumentMessage(bytes: Uint8Array): WADocumentMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const doc: WADocumentMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) doc.url = reader.string()
+    else if (field === 2 && wire === 2) doc.mimetype = reader.string()
+    else if (field === 3 && wire === 2) doc.title = reader.string()
+    else if (field === 4 && wire === 2) doc.fileSha256 = new Uint8Array(reader.bytes())
+    else if (field === 5 && wire === 0) doc.fileLength = readUint64AsNumber(reader)
+    else if (field === 6 && wire === 0) doc.pageCount = reader.uint32()
+    else if (field === 7 && wire === 2) doc.mediaKey = new Uint8Array(reader.bytes())
+    else if (field === 8 && wire === 2) doc.fileName = reader.string()
+    else if (field === 9 && wire === 2) doc.fileEncSha256 = new Uint8Array(reader.bytes())
+    else if (field === 10 && wire === 2) doc.directPath = reader.string()
+    else if (field === 11 && wire === 0) doc.mediaKeyTimestamp = readInt64AsNumber(reader)
+    else if (field === 16 && wire === 2) doc.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 17 && wire === 2) doc.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 20 && wire === 2) doc.caption = reader.string()
+    else reader.skipType(wire)
+  }
+  return doc
+}
+
+function encodeDocumentMessage(doc: WADocumentMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (doc.url !== undefined) writer.uint32(10).string(doc.url)
+  if (doc.mimetype !== undefined) writer.uint32(18).string(doc.mimetype)
+  if (doc.title !== undefined) writer.uint32(26).string(doc.title)
+  if (doc.fileSha256 !== undefined) writer.uint32(34).bytes(doc.fileSha256)
+  if (doc.fileLength !== undefined) writer.uint32(40).uint64(doc.fileLength)
+  if (doc.pageCount !== undefined) writer.uint32(48).uint32(doc.pageCount)
+  if (doc.mediaKey !== undefined) writer.uint32(58).bytes(doc.mediaKey)
+  if (doc.fileName !== undefined) writer.uint32(66).string(doc.fileName)
+  if (doc.fileEncSha256 !== undefined) writer.uint32(74).bytes(doc.fileEncSha256)
+  if (doc.directPath !== undefined) writer.uint32(82).string(doc.directPath)
+  if (doc.mediaKeyTimestamp !== undefined) writer.uint32(88).int64(doc.mediaKeyTimestamp)
+  if (doc.jpegThumbnail !== undefined) writer.uint32(130).bytes(doc.jpegThumbnail)
+  if (doc.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(doc.contextInfo))
+  if (doc.caption !== undefined) writer.uint32(162).string(doc.caption)
+  return writer.finish()
+}
+
+function decodeLiveLocationMessage(bytes: Uint8Array): WALiveLocationMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WALiveLocationMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 1) msg.degreesLatitude = reader.double()
+    else if (field === 2 && wire === 1) msg.degreesLongitude = reader.double()
+    else if (field === 3 && wire === 0) msg.accuracyInMeters = reader.uint32()
+    else if (field === 4 && wire === 5) msg.speedInMps = reader.float()
+    else if (field === 5 && wire === 0) msg.degreesClockwiseFromMagneticNorth = reader.uint32()
+    else if (field === 6 && wire === 2) msg.caption = reader.string()
+    else if (field === 7 && wire === 0) msg.sequenceNumber = readInt64AsNumber(reader)
+    else if (field === 8 && wire === 0) msg.timeOffset = reader.uint32()
+    else if (field === 16 && wire === 2) msg.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 17 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeLiveLocationMessage(msg: WALiveLocationMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.degreesLatitude !== undefined) writer.uint32(9).double(msg.degreesLatitude)
+  if (msg.degreesLongitude !== undefined) writer.uint32(17).double(msg.degreesLongitude)
+  if (msg.accuracyInMeters !== undefined) writer.uint32(24).uint32(msg.accuracyInMeters)
+  if (msg.speedInMps !== undefined) writer.uint32(37).float(msg.speedInMps)
+  if (msg.degreesClockwiseFromMagneticNorth !== undefined) {
+    writer.uint32(40).uint32(msg.degreesClockwiseFromMagneticNorth)
+  }
+  if (msg.caption !== undefined) writer.uint32(50).string(msg.caption)
+  if (msg.sequenceNumber !== undefined) writer.uint32(56).int64(msg.sequenceNumber)
+  if (msg.timeOffset !== undefined) writer.uint32(64).uint32(msg.timeOffset)
+  if (msg.jpegThumbnail !== undefined) writer.uint32(130).bytes(msg.jpegThumbnail)
+  if (msg.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodeHydratedTemplateButton(bytes: Uint8Array): WAHydratedTemplateButton {
+  const reader = protobuf.Reader.create(bytes)
+  const btn: WAHydratedTemplateButton = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const qr: WAHydratedQuickReplyButton = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) qr.displayText = sub.string()
+        else if (sf === 2 && sw === 2) qr.id = sub.string()
+        else sub.skipType(sw)
+      }
+      btn.quickReplyButton = qr
+    } else if (field === 2 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const ub: WAHydratedURLButton = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) ub.displayText = sub.string()
+        else if (sf === 2 && sw === 2) ub.url = sub.string()
+        else sub.skipType(sw)
+      }
+      btn.urlButton = ub
+    } else if (field === 3 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const cb: WAHydratedCallButton = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) cb.displayText = sub.string()
+        else if (sf === 2 && sw === 2) cb.phoneNumber = sub.string()
+        else sub.skipType(sw)
+      }
+      btn.callButton = cb
+    } else if (field === 4 && wire === 0) {
+      btn.index = reader.uint32()
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return btn
+}
+
+function encodeHydratedTemplateButton(btn: WAHydratedTemplateButton): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (btn.quickReplyButton) {
+    const sub = protobuf.Writer.create()
+    if (btn.quickReplyButton.displayText !== undefined) {
+      sub.uint32(10).string(btn.quickReplyButton.displayText)
+    }
+    if (btn.quickReplyButton.id !== undefined) sub.uint32(18).string(btn.quickReplyButton.id)
+    writer.uint32(10).bytes(sub.finish())
+  }
+  if (btn.urlButton) {
+    const sub = protobuf.Writer.create()
+    if (btn.urlButton.displayText !== undefined) sub.uint32(10).string(btn.urlButton.displayText)
+    if (btn.urlButton.url !== undefined) sub.uint32(18).string(btn.urlButton.url)
+    writer.uint32(18).bytes(sub.finish())
+  }
+  if (btn.callButton) {
+    const sub = protobuf.Writer.create()
+    if (btn.callButton.displayText !== undefined) sub.uint32(10).string(btn.callButton.displayText)
+    if (btn.callButton.phoneNumber !== undefined) sub.uint32(18).string(btn.callButton.phoneNumber)
+    writer.uint32(26).bytes(sub.finish())
+  }
+  if (btn.index !== undefined) writer.uint32(32).uint32(btn.index)
+  return writer.finish()
+}
+
+function decodeFourRowTemplate(bytes: Uint8Array): WAFourRowTemplate {
+  const reader = protobuf.Reader.create(bytes)
+  const tpl: WAFourRowTemplate = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) tpl.documentMessage = decodeDocumentMessage(reader.bytes())
+    else if (field === 3 && wire === 2) tpl.imageMessage = decodeImageMessage(reader.bytes())
+    else if (field === 4 && wire === 2) tpl.videoMessage = decodeVideoMessage(reader.bytes())
+    else if (field === 5 && wire === 2) tpl.locationMessage = decodeLocationMessage(reader.bytes())
+    else reader.skipType(wire)
+  }
+  return tpl
+}
+
+function encodeFourRowTemplate(tpl: WAFourRowTemplate): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (tpl.documentMessage) writer.uint32(10).bytes(encodeDocumentMessage(tpl.documentMessage))
+  if (tpl.imageMessage) writer.uint32(26).bytes(encodeImageMessage(tpl.imageMessage))
+  if (tpl.videoMessage) writer.uint32(34).bytes(encodeVideoMessage(tpl.videoMessage))
+  if (tpl.locationMessage) writer.uint32(42).bytes(encodeLocationMessage(tpl.locationMessage))
+  return writer.finish()
+}
+
+function decodeHydratedFourRowTemplate(bytes: Uint8Array): WAHydratedFourRowTemplate {
+  const reader = protobuf.Reader.create(bytes)
+  const tpl: WAHydratedFourRowTemplate = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) tpl.documentMessage = decodeDocumentMessage(reader.bytes())
+    else if (field === 2 && wire === 2) tpl.hydratedTitleText = reader.string()
+    else if (field === 3 && wire === 2) tpl.imageMessage = decodeImageMessage(reader.bytes())
+    else if (field === 4 && wire === 2) tpl.videoMessage = decodeVideoMessage(reader.bytes())
+    else if (field === 5 && wire === 2) tpl.locationMessage = decodeLocationMessage(reader.bytes())
+    else if (field === 6 && wire === 2) tpl.hydratedContentText = reader.string()
+    else if (field === 7 && wire === 2) tpl.hydratedFooterText = reader.string()
+    else if (field === 8 && wire === 2) {
+      if (!tpl.hydratedButtons) tpl.hydratedButtons = []
+      tpl.hydratedButtons.push(decodeHydratedTemplateButton(reader.bytes()))
+    } else if (field === 9 && wire === 2) {
+      tpl.templateId = reader.string()
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return tpl
+}
+
+function encodeHydratedFourRowTemplate(tpl: WAHydratedFourRowTemplate): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (tpl.documentMessage) writer.uint32(10).bytes(encodeDocumentMessage(tpl.documentMessage))
+  if (tpl.hydratedTitleText !== undefined) writer.uint32(18).string(tpl.hydratedTitleText)
+  if (tpl.imageMessage) writer.uint32(26).bytes(encodeImageMessage(tpl.imageMessage))
+  if (tpl.videoMessage) writer.uint32(34).bytes(encodeVideoMessage(tpl.videoMessage))
+  if (tpl.locationMessage) writer.uint32(42).bytes(encodeLocationMessage(tpl.locationMessage))
+  if (tpl.hydratedContentText !== undefined) writer.uint32(50).string(tpl.hydratedContentText)
+  if (tpl.hydratedFooterText !== undefined) writer.uint32(58).string(tpl.hydratedFooterText)
+  if (tpl.hydratedButtons) {
+    for (const btn of tpl.hydratedButtons) {
+      writer.uint32(66).bytes(encodeHydratedTemplateButton(btn))
+    }
+  }
+  if (tpl.templateId !== undefined) writer.uint32(74).string(tpl.templateId)
+  return writer.finish()
+}
+
+function decodeTemplateMessage(bytes: Uint8Array): WATemplateMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WATemplateMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.fourRowTemplate = decodeFourRowTemplate(reader.bytes())
+    else if (field === 2 && wire === 2) {
+      msg.hydratedFourRowTemplate = decodeHydratedFourRowTemplate(reader.bytes())
+    } else if (field === 3 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else if (field === 4 && wire === 2) {
+      msg.hydratedTemplate = decodeHydratedFourRowTemplate(reader.bytes())
+    } else if (field === 5 && wire === 2) {
+      msg.interactiveMessageTemplate = decodeInteractiveMessage(reader.bytes())
+    } else if (field === 9 && wire === 2) {
+      msg.templateId = reader.string()
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeTemplateMessage(msg: WATemplateMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.fourRowTemplate) writer.uint32(10).bytes(encodeFourRowTemplate(msg.fourRowTemplate))
+  if (msg.hydratedFourRowTemplate) {
+    writer.uint32(18).bytes(encodeHydratedFourRowTemplate(msg.hydratedFourRowTemplate))
+  }
+  if (msg.contextInfo) writer.uint32(26).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.hydratedTemplate) {
+    writer.uint32(34).bytes(encodeHydratedFourRowTemplate(msg.hydratedTemplate))
+  }
+  if (msg.interactiveMessageTemplate) {
+    writer.uint32(42).bytes(encodeInteractiveMessage(msg.interactiveMessageTemplate))
+  }
+  if (msg.templateId !== undefined) writer.uint32(74).string(msg.templateId)
+  return writer.finish()
+}
+
+function decodeGroupInviteMessage(bytes: Uint8Array): WAGroupInviteMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAGroupInviteMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.groupJid = reader.string()
+    else if (field === 2 && wire === 2) msg.inviteCode = reader.string()
+    else if (field === 3 && wire === 0) msg.inviteExpiration = readInt64AsNumber(reader)
+    else if (field === 4 && wire === 2) msg.groupName = reader.string()
+    else if (field === 5 && wire === 2) msg.jpegThumbnail = new Uint8Array(reader.bytes())
+    else if (field === 6 && wire === 2) msg.caption = reader.string()
+    else if (field === 7 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 8 && wire === 0) msg.groupType = reader.uint32()
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeGroupInviteMessage(msg: WAGroupInviteMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.groupJid !== undefined) writer.uint32(10).string(msg.groupJid)
+  if (msg.inviteCode !== undefined) writer.uint32(18).string(msg.inviteCode)
+  if (msg.inviteExpiration !== undefined) writer.uint32(24).int64(msg.inviteExpiration)
+  if (msg.groupName !== undefined) writer.uint32(34).string(msg.groupName)
+  if (msg.jpegThumbnail !== undefined) writer.uint32(42).bytes(msg.jpegThumbnail)
+  if (msg.caption !== undefined) writer.uint32(50).string(msg.caption)
+  if (msg.contextInfo !== undefined) writer.uint32(58).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.groupType !== undefined) writer.uint32(64).uint32(msg.groupType)
+  return writer.finish()
+}
+
+function decodeTemplateButtonReplyMessage(bytes: Uint8Array): WATemplateButtonReplyMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WATemplateButtonReplyMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.selectedId = reader.string()
+    else if (field === 2 && wire === 2) msg.selectedDisplayText = reader.string()
+    else if (field === 3 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 4 && wire === 0) msg.selectedIndex = reader.uint32()
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeTemplateButtonReplyMessage(msg: WATemplateButtonReplyMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.selectedId !== undefined) writer.uint32(10).string(msg.selectedId)
+  if (msg.selectedDisplayText !== undefined) writer.uint32(18).string(msg.selectedDisplayText)
+  if (msg.contextInfo !== undefined) writer.uint32(26).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.selectedIndex !== undefined) writer.uint32(32).uint32(msg.selectedIndex)
+  return writer.finish()
+}
+
+function decodeProductMessage(bytes: Uint8Array): WAProductMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAProductMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const prod: WAProductSnapshot = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) prod.productImage = decodeImageMessage(sub.bytes())
+        else if (sf === 2 && sw === 2) prod.productId = sub.string()
+        else if (sf === 3 && sw === 2) prod.title = sub.string()
+        else if (sf === 4 && sw === 2) prod.description = sub.string()
+        else if (sf === 5 && sw === 2) prod.currencyCode = sub.string()
+        else if (sf === 6 && sw === 0) prod.priceAmount1000 = readInt64AsNumber(sub)
+        else if (sf === 7 && sw === 2) prod.retailerId = sub.string()
+        else if (sf === 8 && sw === 2) prod.url = sub.string()
+        else if (sf === 9 && sw === 0) prod.productImageCount = sub.uint32()
+        else if (sf === 11 && sw === 2) prod.firstImageId = sub.string()
+        else if (sf === 12 && sw === 0) prod.salePriceAmount1000 = readInt64AsNumber(sub)
+        else sub.skipType(sw)
+      }
+      msg.product = prod
+    } else if (field === 2 && wire === 2) {
+      msg.businessOwnerJid = reader.string()
+    } else if (field === 4 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const cat: WACatalogSnapshot = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) cat.catalogImage = decodeImageMessage(sub.bytes())
+        else if (sf === 2 && sw === 2) cat.title = sub.string()
+        else if (sf === 3 && sw === 2) cat.description = sub.string()
+        else sub.skipType(sw)
+      }
+      msg.catalog = cat
+    } else if (field === 5 && wire === 2) {
+      msg.body = reader.string()
+    } else if (field === 6 && wire === 2) {
+      msg.footer = reader.string()
+    } else if (field === 17 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeProductMessage(msg: WAProductMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.product) {
+    const p = msg.product
+    const sub = protobuf.Writer.create()
+    if (p.productImage) sub.uint32(10).bytes(encodeImageMessage(p.productImage))
+    if (p.productId !== undefined) sub.uint32(18).string(p.productId)
+    if (p.title !== undefined) sub.uint32(26).string(p.title)
+    if (p.description !== undefined) sub.uint32(34).string(p.description)
+    if (p.currencyCode !== undefined) sub.uint32(42).string(p.currencyCode)
+    if (p.priceAmount1000 !== undefined) sub.uint32(48).int64(p.priceAmount1000)
+    if (p.retailerId !== undefined) sub.uint32(58).string(p.retailerId)
+    if (p.url !== undefined) sub.uint32(66).string(p.url)
+    if (p.productImageCount !== undefined) sub.uint32(72).uint32(p.productImageCount)
+    if (p.firstImageId !== undefined) sub.uint32(90).string(p.firstImageId)
+    if (p.salePriceAmount1000 !== undefined) sub.uint32(96).int64(p.salePriceAmount1000)
+    writer.uint32(10).bytes(sub.finish())
+  }
+  if (msg.businessOwnerJid !== undefined) writer.uint32(18).string(msg.businessOwnerJid)
+  if (msg.catalog) {
+    const c = msg.catalog
+    const sub = protobuf.Writer.create()
+    if (c.catalogImage) sub.uint32(10).bytes(encodeImageMessage(c.catalogImage))
+    if (c.title !== undefined) sub.uint32(18).string(c.title)
+    if (c.description !== undefined) sub.uint32(26).string(c.description)
+    writer.uint32(34).bytes(sub.finish())
+  }
+  if (msg.body !== undefined) writer.uint32(42).string(msg.body)
+  if (msg.footer !== undefined) writer.uint32(50).string(msg.footer)
+  if (msg.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodeListMessage(bytes: Uint8Array): WAListMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAListMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.title = reader.string()
+    else if (field === 2 && wire === 2) msg.description = reader.string()
+    else if (field === 3 && wire === 2) msg.buttonText = reader.string()
+    else if (field === 4 && wire === 0) msg.listType = reader.uint32()
+    else if (field === 5 && wire === 2) {
+      const secReader = protobuf.Reader.create(reader.bytes())
+      const section: WAListSection = {}
+      while (secReader.pos < secReader.len) {
+        const st = secReader.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) {
+          section.title = secReader.string()
+        } else if (sf === 2 && sw === 2) {
+          const rowReader = protobuf.Reader.create(secReader.bytes())
+          const row: WAListRow = {}
+          while (rowReader.pos < rowReader.len) {
+            const rt = rowReader.uint32()
+            const rf = rt >>> 3
+            const rw = rt & 7
+            if (rf === 1 && rw === 2) row.title = rowReader.string()
+            else if (rf === 2 && rw === 2) row.description = rowReader.string()
+            else if (rf === 3 && rw === 2) row.rowId = rowReader.string()
+            else rowReader.skipType(rw)
+          }
+          if (!section.rows) section.rows = []
+          section.rows.push(row)
+        } else {
+          secReader.skipType(sw)
+        }
+      }
+      if (!msg.sections) msg.sections = []
+      msg.sections.push(section)
+    } else if (field === 7 && wire === 2) {
+      msg.footerText = reader.string()
+    } else if (field === 8 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeListMessage(msg: WAListMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.title !== undefined) writer.uint32(10).string(msg.title)
+  if (msg.description !== undefined) writer.uint32(18).string(msg.description)
+  if (msg.buttonText !== undefined) writer.uint32(26).string(msg.buttonText)
+  if (msg.listType !== undefined) writer.uint32(32).uint32(msg.listType)
+  if (msg.sections) {
+    for (const sec of msg.sections) {
+      const secWriter = protobuf.Writer.create()
+      if (sec.title !== undefined) secWriter.uint32(10).string(sec.title)
+      if (sec.rows) {
+        for (const row of sec.rows) {
+          const rowWriter = protobuf.Writer.create()
+          if (row.title !== undefined) rowWriter.uint32(10).string(row.title)
+          if (row.description !== undefined) rowWriter.uint32(18).string(row.description)
+          if (row.rowId !== undefined) rowWriter.uint32(26).string(row.rowId)
+          secWriter.uint32(18).bytes(rowWriter.finish())
+        }
+      }
+      writer.uint32(42).bytes(secWriter.finish())
+    }
+  }
+  if (msg.footerText !== undefined) writer.uint32(58).string(msg.footerText)
+  if (msg.contextInfo !== undefined) writer.uint32(66).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodeOrderMessage(bytes: Uint8Array): WAOrderMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAOrderMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.orderId = reader.string()
+    else if (field === 2 && wire === 2) msg.thumbnail = new Uint8Array(reader.bytes())
+    else if (field === 3 && wire === 0) msg.itemCount = reader.int32()
+    else if (field === 4 && wire === 0) msg.status = reader.uint32()
+    else if (field === 5 && wire === 0) msg.surface = reader.uint32()
+    else if (field === 6 && wire === 2) msg.message = reader.string()
+    else if (field === 7 && wire === 2) msg.orderTitle = reader.string()
+    else if (field === 8 && wire === 2) msg.sellerJid = reader.string()
+    else if (field === 9 && wire === 2) msg.token = reader.string()
+    else if (field === 10 && wire === 0) msg.totalAmount1000 = readInt64AsNumber(reader)
+    else if (field === 11 && wire === 2) msg.totalCurrencyCode = reader.string()
+    else if (field === 17 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeOrderMessage(msg: WAOrderMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.orderId !== undefined) writer.uint32(10).string(msg.orderId)
+  if (msg.thumbnail !== undefined) writer.uint32(18).bytes(msg.thumbnail)
+  if (msg.itemCount !== undefined) writer.uint32(24).int32(msg.itemCount)
+  if (msg.status !== undefined) writer.uint32(32).uint32(msg.status)
+  if (msg.surface !== undefined) writer.uint32(40).uint32(msg.surface)
+  if (msg.message !== undefined) writer.uint32(50).string(msg.message)
+  if (msg.orderTitle !== undefined) writer.uint32(58).string(msg.orderTitle)
+  if (msg.sellerJid !== undefined) writer.uint32(66).string(msg.sellerJid)
+  if (msg.token !== undefined) writer.uint32(74).string(msg.token)
+  if (msg.totalAmount1000 !== undefined) writer.uint32(80).int64(msg.totalAmount1000)
+  if (msg.totalCurrencyCode !== undefined) writer.uint32(90).string(msg.totalCurrencyCode)
+  if (msg.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodeListResponseMessage(bytes: Uint8Array): WAListResponseMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAListResponseMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.title = reader.string()
+    else if (field === 2 && wire === 0) msg.listType = reader.uint32()
+    else if (field === 3 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const reply: WAListSingleSelectReply = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) reply.selectedRowId = sub.string()
+        else sub.skipType(sw)
+      }
+      msg.singleSelectReply = reply
+    } else if (field === 4 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else if (field === 5 && wire === 2) {
+      msg.description = reader.string()
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeListResponseMessage(msg: WAListResponseMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.title !== undefined) writer.uint32(10).string(msg.title)
+  if (msg.listType !== undefined) writer.uint32(16).uint32(msg.listType)
+  if (msg.singleSelectReply) {
+    const sub = protobuf.Writer.create()
+    if (msg.singleSelectReply.selectedRowId !== undefined) {
+      sub.uint32(10).string(msg.singleSelectReply.selectedRowId)
+    }
+    writer.uint32(26).bytes(sub.finish())
+  }
+  if (msg.contextInfo !== undefined) writer.uint32(34).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.description !== undefined) writer.uint32(42).string(msg.description)
+  return writer.finish()
+}
+
+function decodeButtonsMessage(bytes: Uint8Array): WAButtonsMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAButtonsMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.documentMessage = decodeDocumentMessage(reader.bytes())
+    else if (field === 2 && wire === 2) msg.text = reader.string()
+    else if (field === 3 && wire === 2) msg.imageMessage = decodeImageMessage(reader.bytes())
+    else if (field === 4 && wire === 2) msg.videoMessage = decodeVideoMessage(reader.bytes())
+    else if (field === 5 && wire === 2) msg.locationMessage = decodeLocationMessage(reader.bytes())
+    else if (field === 6 && wire === 2) msg.contentText = reader.string()
+    else if (field === 7 && wire === 2) msg.footerText = reader.string()
+    else if (field === 8 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 9 && wire === 2) {
+      const btnReader = protobuf.Reader.create(reader.bytes())
+      const btn: WAButton = {}
+      while (btnReader.pos < btnReader.len) {
+        const bt = btnReader.uint32()
+        const bf = bt >>> 3
+        const bw = bt & 7
+        if (bf === 1 && bw === 2) {
+          btn.buttonId = btnReader.string()
+        } else if (bf === 2 && bw === 2) {
+          const txtReader = protobuf.Reader.create(btnReader.bytes())
+          const btxt: WAButtonText = {}
+          while (txtReader.pos < txtReader.len) {
+            const tt = txtReader.uint32()
+            const tf = tt >>> 3
+            const tw = tt & 7
+            if (tf === 1 && tw === 2) btxt.displayText = txtReader.string()
+            else txtReader.skipType(tw)
+          }
+          btn.buttonText = btxt
+        } else if (bf === 3 && bw === 0) {
+          btn.type = btnReader.uint32()
+        } else if (bf === 4 && bw === 2) {
+          const nfReader = protobuf.Reader.create(btnReader.bytes())
+          const nf: WAButtonNativeFlowInfo = {}
+          while (nfReader.pos < nfReader.len) {
+            const nt = nfReader.uint32()
+            const nff = nt >>> 3
+            const nw = nt & 7
+            if (nff === 1 && nw === 2) nf.name = nfReader.string()
+            else if (nff === 2 && nw === 2) nf.paramsJson = nfReader.string()
+            else nfReader.skipType(nw)
+          }
+          btn.nativeFlowInfo = nf
+        } else {
+          btnReader.skipType(bw)
+        }
+      }
+      if (!msg.buttons) msg.buttons = []
+      msg.buttons.push(btn)
+    } else if (field === 10 && wire === 0) {
+      msg.headerType = reader.uint32()
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeButtonsMessage(msg: WAButtonsMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.documentMessage) writer.uint32(10).bytes(encodeDocumentMessage(msg.documentMessage))
+  if (msg.text !== undefined) writer.uint32(18).string(msg.text)
+  if (msg.imageMessage) writer.uint32(26).bytes(encodeImageMessage(msg.imageMessage))
+  if (msg.videoMessage) writer.uint32(34).bytes(encodeVideoMessage(msg.videoMessage))
+  if (msg.locationMessage) writer.uint32(42).bytes(encodeLocationMessage(msg.locationMessage))
+  if (msg.contentText !== undefined) writer.uint32(50).string(msg.contentText)
+  if (msg.footerText !== undefined) writer.uint32(58).string(msg.footerText)
+  if (msg.contextInfo !== undefined) writer.uint32(66).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.buttons) {
+    for (const btn of msg.buttons) {
+      const btnWriter = protobuf.Writer.create()
+      if (btn.buttonId !== undefined) btnWriter.uint32(10).string(btn.buttonId)
+      if (btn.buttonText) {
+        const txtWriter = protobuf.Writer.create()
+        if (btn.buttonText.displayText !== undefined) {
+          txtWriter.uint32(10).string(btn.buttonText.displayText)
+        }
+        btnWriter.uint32(18).bytes(txtWriter.finish())
+      }
+      if (btn.type !== undefined) btnWriter.uint32(24).uint32(btn.type)
+      if (btn.nativeFlowInfo) {
+        const nfWriter = protobuf.Writer.create()
+        if (btn.nativeFlowInfo.name !== undefined) {
+          nfWriter.uint32(10).string(btn.nativeFlowInfo.name)
+        }
+        if (btn.nativeFlowInfo.paramsJson !== undefined) {
+          nfWriter.uint32(18).string(btn.nativeFlowInfo.paramsJson)
+        }
+        btnWriter.uint32(34).bytes(nfWriter.finish())
+      }
+      writer.uint32(74).bytes(btnWriter.finish())
+    }
+  }
+  if (msg.headerType !== undefined) writer.uint32(80).uint32(msg.headerType)
+  return writer.finish()
+}
+
+function decodeButtonsResponseMessage(bytes: Uint8Array): WAButtonsResponseMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAButtonsResponseMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.selectedButtonId = reader.string()
+    else if (field === 2 && wire === 2) msg.selectedDisplayText = reader.string()
+    else if (field === 3 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else if (field === 4 && wire === 0) msg.type = reader.uint32()
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeButtonsResponseMessage(msg: WAButtonsResponseMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.selectedButtonId !== undefined) writer.uint32(10).string(msg.selectedButtonId)
+  if (msg.selectedDisplayText !== undefined) writer.uint32(18).string(msg.selectedDisplayText)
+  if (msg.contextInfo !== undefined) writer.uint32(26).bytes(encodeContextInfo(msg.contextInfo))
+  if (msg.type !== undefined) writer.uint32(32).uint32(msg.type)
+  return writer.finish()
+}
+
+function decodeInteractiveMessage(bytes: Uint8Array): WAInteractiveMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAInteractiveMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const header: WAInteractiveMessageHeader = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) header.title = sub.string()
+        else if (sf === 2 && sw === 2) header.subtitle = sub.string()
+        else if (sf === 3 && sw === 2) header.documentMessage = decodeDocumentMessage(sub.bytes())
+        else if (sf === 4 && sw === 2) header.imageMessage = decodeImageMessage(sub.bytes())
+        else if (sf === 5 && sw === 0) header.hasMediaAttachment = sub.bool()
+        else if (sf === 6 && sw === 2) header.jpegThumbnail = new Uint8Array(sub.bytes())
+        else if (sf === 7 && sw === 2) header.videoMessage = decodeVideoMessage(sub.bytes())
+        else if (sf === 8 && sw === 2) header.locationMessage = decodeLocationMessage(sub.bytes())
+        else if (sf === 9 && sw === 2) header.productMessage = decodeProductMessage(sub.bytes())
+        else sub.skipType(sw)
+      }
+      msg.header = header
+    } else if (field === 2 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const body: WAInteractiveMessageBody = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) body.text = sub.string()
+        else sub.skipType(sw)
+      }
+      msg.body = body
+    } else if (field === 3 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const footer: WAInteractiveMessageFooter = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) footer.text = sub.string()
+        else sub.skipType(sw)
+      }
+      msg.footer = footer
+    } else if (field === 6 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const nf: WANativeFlowMessage = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) {
+          const btnReader = protobuf.Reader.create(sub.bytes())
+          const btn: WANativeFlowButton = {}
+          while (btnReader.pos < btnReader.len) {
+            const bt = btnReader.uint32()
+            const bf = bt >>> 3
+            const bw = bt & 7
+            if (bf === 1 && bw === 2) btn.name = btnReader.string()
+            else if (bf === 2 && bw === 2) btn.buttonParamsJson = btnReader.string()
+            else btnReader.skipType(bw)
+          }
+          if (!nf.buttons) nf.buttons = []
+          nf.buttons.push(btn)
+        } else if (sf === 2 && sw === 2) {
+          nf.messageParamsJson = sub.string()
+        } else if (sf === 3 && sw === 0) {
+          nf.messageVersion = sub.int32()
+        } else {
+          sub.skipType(sw)
+        }
+      }
+      msg.nativeFlowMessage = nf
+    } else if (field === 7 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const carousel: WACarouselMessage = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) {
+          if (!carousel.cards) carousel.cards = []
+          carousel.cards.push(decodeInteractiveMessage(sub.bytes()))
+        } else if (sf === 2 && sw === 0) {
+          carousel.messageVersion = sub.int32()
+        } else {
+          sub.skipType(sw)
+        }
+      }
+      msg.carouselMessage = carousel
+    } else if (field === 15 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeInteractiveMessage(msg: WAInteractiveMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.header) {
+    const h = msg.header
+    const sub = protobuf.Writer.create()
+    if (h.title !== undefined) sub.uint32(10).string(h.title)
+    if (h.subtitle !== undefined) sub.uint32(18).string(h.subtitle)
+    if (h.documentMessage) sub.uint32(26).bytes(encodeDocumentMessage(h.documentMessage))
+    if (h.imageMessage) sub.uint32(34).bytes(encodeImageMessage(h.imageMessage))
+    if (h.hasMediaAttachment !== undefined) sub.uint32(40).bool(h.hasMediaAttachment)
+    if (h.jpegThumbnail !== undefined) sub.uint32(50).bytes(h.jpegThumbnail)
+    if (h.videoMessage) sub.uint32(58).bytes(encodeVideoMessage(h.videoMessage))
+    if (h.locationMessage) sub.uint32(66).bytes(encodeLocationMessage(h.locationMessage))
+    if (h.productMessage) sub.uint32(74).bytes(encodeProductMessage(h.productMessage))
+    writer.uint32(10).bytes(sub.finish())
+  }
+  if (msg.body) {
+    const sub = protobuf.Writer.create()
+    if (msg.body.text !== undefined) sub.uint32(10).string(msg.body.text)
+    writer.uint32(18).bytes(sub.finish())
+  }
+  if (msg.footer) {
+    const sub = protobuf.Writer.create()
+    if (msg.footer.text !== undefined) sub.uint32(10).string(msg.footer.text)
+    writer.uint32(26).bytes(sub.finish())
+  }
+  if (msg.nativeFlowMessage) {
+    const nf = msg.nativeFlowMessage
+    const sub = protobuf.Writer.create()
+    if (nf.buttons) {
+      for (const btn of nf.buttons) {
+        const btnWriter = protobuf.Writer.create()
+        if (btn.name !== undefined) btnWriter.uint32(10).string(btn.name)
+        if (btn.buttonParamsJson !== undefined) btnWriter.uint32(18).string(btn.buttonParamsJson)
+        sub.uint32(10).bytes(btnWriter.finish())
+      }
+    }
+    if (nf.messageParamsJson !== undefined) sub.uint32(18).string(nf.messageParamsJson)
+    if (nf.messageVersion !== undefined) sub.uint32(24).int32(nf.messageVersion)
+    writer.uint32(50).bytes(sub.finish())
+  }
+  if (msg.carouselMessage) {
+    const c = msg.carouselMessage
+    const sub = protobuf.Writer.create()
+    if (c.cards) {
+      for (const card of c.cards) {
+        sub.uint32(10).bytes(encodeInteractiveMessage(card))
+      }
+    }
+    if (c.messageVersion !== undefined) sub.uint32(16).int32(c.messageVersion)
+    writer.uint32(58).bytes(sub.finish())
+  }
+  if (msg.contextInfo !== undefined) writer.uint32(122).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodeInteractiveResponseMessage(bytes: Uint8Array): WAInteractiveResponseMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAInteractiveResponseMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const body: WAInteractiveResponseBody = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) body.text = sub.string()
+        else if (sf === 2 && sw === 0) body.format = sub.uint32()
+        else sub.skipType(sw)
+      }
+      msg.body = body
+    } else if (field === 2 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const nf: WANativeFlowResponseMessage = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) nf.name = sub.string()
+        else if (sf === 2 && sw === 2) nf.paramsJson = sub.string()
+        else if (sf === 3 && sw === 0) nf.version = sub.int32()
+        else sub.skipType(sw)
+      }
+      msg.nativeFlowResponseMessage = nf
+    } else if (field === 15 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodeInteractiveResponseMessage(msg: WAInteractiveResponseMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.body) {
+    const sub = protobuf.Writer.create()
+    if (msg.body.text !== undefined) sub.uint32(10).string(msg.body.text)
+    if (msg.body.format !== undefined) sub.uint32(16).uint32(msg.body.format)
+    writer.uint32(10).bytes(sub.finish())
+  }
+  if (msg.nativeFlowResponseMessage) {
+    const nf = msg.nativeFlowResponseMessage
+    const sub = protobuf.Writer.create()
+    if (nf.name !== undefined) sub.uint32(10).string(nf.name)
+    if (nf.paramsJson !== undefined) sub.uint32(18).string(nf.paramsJson)
+    if (nf.version !== undefined) sub.uint32(24).int32(nf.version)
+    writer.uint32(18).bytes(sub.finish())
+  }
+  if (msg.contextInfo !== undefined) writer.uint32(122).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodePollCreationMessage(bytes: Uint8Array): WAPollCreationMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAPollCreationMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.encKey = new Uint8Array(reader.bytes())
+    else if (field === 2 && wire === 2) msg.name = reader.string()
+    else if (field === 3 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const opt: WAPollOption = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) opt.optionName = sub.string()
+        else sub.skipType(sw)
+      }
+      if (!msg.options) msg.options = []
+      msg.options.push(opt)
+    } else if (field === 4 && wire === 0) {
+      msg.selectableOptionsCount = reader.uint32()
+    } else if (field === 5 && wire === 2) {
+      msg.contextInfo = decodeContextInfo(reader.bytes())
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodePollCreationMessage(msg: WAPollCreationMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.encKey !== undefined) writer.uint32(10).bytes(msg.encKey)
+  if (msg.name !== undefined) writer.uint32(18).string(msg.name)
+  if (msg.options) {
+    for (const opt of msg.options) {
+      const sub = protobuf.Writer.create()
+      if (opt.optionName !== undefined) sub.uint32(10).string(opt.optionName)
+      writer.uint32(26).bytes(sub.finish())
+    }
+  }
+  if (msg.selectableOptionsCount !== undefined) writer.uint32(32).uint32(msg.selectableOptionsCount)
+  if (msg.contextInfo !== undefined) writer.uint32(42).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
+function decodePollUpdateMessage(bytes: Uint8Array): WAPollUpdateMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAPollUpdateMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 1 && wire === 2) msg.pollCreationMessageKey = decodeMessageKey(reader.bytes())
+    else if (field === 2 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const vote: WAPollEncValue = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        const sf = st >>> 3
+        const sw = st & 7
+        if (sf === 1 && sw === 2) vote.encPayload = new Uint8Array(sub.bytes())
+        else if (sf === 2 && sw === 2) vote.encIv = new Uint8Array(sub.bytes())
+        else sub.skipType(sw)
+      }
+      msg.vote = vote
+    } else if (field === 4 && wire === 0) {
+      msg.senderTimestampMs = readInt64AsNumber(reader)
+    } else {
+      reader.skipType(wire)
+    }
+  }
+  return msg
+}
+
+function encodePollUpdateMessage(msg: WAPollUpdateMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.pollCreationMessageKey !== undefined) {
+    writer.uint32(10).bytes(encodeMessageKey(msg.pollCreationMessageKey))
+  }
+  if (msg.vote) {
+    const sub = protobuf.Writer.create()
+    if (msg.vote.encPayload !== undefined) sub.uint32(10).bytes(msg.vote.encPayload)
+    if (msg.vote.encIv !== undefined) sub.uint32(18).bytes(msg.vote.encIv)
+    writer.uint32(18).bytes(sub.finish())
+  }
+  if (msg.senderTimestampMs !== undefined) writer.uint32(32).int64(msg.senderTimestampMs)
+  return writer.finish()
+}
+
+function decodeAlbumMessage(bytes: Uint8Array): WAAlbumMessage {
+  const reader = protobuf.Reader.create(bytes)
+  const msg: WAAlbumMessage = {}
+  while (reader.pos < reader.len) {
+    const tag = reader.uint32()
+    const field = tag >>> 3
+    const wire = tag & 7
+    if (field === 2 && wire === 0) msg.expectedImageCount = reader.uint32()
+    else if (field === 3 && wire === 0) msg.expectedVideoCount = reader.uint32()
+    else if (field === 17 && wire === 2) msg.contextInfo = decodeContextInfo(reader.bytes())
+    else reader.skipType(wire)
+  }
+  return msg
+}
+
+function encodeAlbumMessage(msg: WAAlbumMessage): Uint8Array {
+  const writer = protobuf.Writer.create()
+  if (msg.expectedImageCount !== undefined) writer.uint32(16).uint32(msg.expectedImageCount)
+  if (msg.expectedVideoCount !== undefined) writer.uint32(24).uint32(msg.expectedVideoCount)
+  if (msg.contextInfo !== undefined) writer.uint32(138).bytes(encodeContextInfo(msg.contextInfo))
+  return writer.finish()
+}
+
 /**
  * Decodifica um payload Protobuf `WAProto.Message` em um objeto estruturado `WAMessageContent`.
  */
@@ -534,56 +2008,17 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         break
       }
 
-      case 3: {
-        const sub = protobuf.Reader.create(reader.bytes())
-        const img: WAImageMessage = {}
-        while (sub.pos < sub.len) {
-          const st = sub.uint32()
-          const sf = st >>> 3
-          const sw = st & 7
-          if (sf === 1 && sw === 2) img.url = sub.string()
-          else if (sf === 2 && sw === 2) img.mimetype = sub.string()
-          else if (sf === 3 && sw === 2) img.caption = sub.string()
-          else if (sf === 4 && sw === 2) img.fileSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 5 && sw === 0) img.fileLength = readUint64AsNumber(sub)
-          else if (sf === 6 && sw === 0) img.height = sub.uint32()
-          else if (sf === 7 && sw === 0) img.width = sub.uint32()
-          else if (sf === 8 && sw === 2) img.mediaKey = new Uint8Array(sub.bytes())
-          else if (sf === 9 && sw === 2) img.fileEncSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 11 && sw === 2) img.directPath = sub.string()
-          else if (sf === 12 && sw === 0) img.mediaKeyTimestamp = readInt64AsNumber(sub)
-          else if (sf === 16 && sw === 2) img.jpegThumbnail = new Uint8Array(sub.bytes())
-          else if (sf === 17 && sw === 2) img.contextInfo = decodeContextInfo(sub.bytes())
-          else if (sf === 25 && sw === 0) img.viewOnce = sub.bool()
-          else sub.skipType(sw)
-        }
-        msg.imageMessage = img
+      case 3:
+        msg.imageMessage = decodeImageMessage(reader.bytes())
         break
-      }
 
       case 4:
         msg.contactMessage = decodeContactMessage(reader.bytes())
         break
 
-      case 5: {
-        const sub = protobuf.Reader.create(reader.bytes())
-        const loc: WALocationMessage = {}
-        while (sub.pos < sub.len) {
-          const st = sub.uint32()
-          const sf = st >>> 3
-          const sw = st & 7
-          if (sf === 1 && sw === 1) loc.degreesLatitude = sub.double()
-          else if (sf === 2 && sw === 1) loc.degreesLongitude = sub.double()
-          else if (sf === 3 && sw === 2) loc.name = sub.string()
-          else if (sf === 4 && sw === 2) loc.address = sub.string()
-          else if (sf === 5 && sw === 2) loc.url = sub.string()
-          else if (sf === 16 && sw === 2) loc.jpegThumbnail = new Uint8Array(sub.bytes())
-          else if (sf === 17 && sw === 2) loc.contextInfo = decodeContextInfo(sub.bytes())
-          else sub.skipType(sw)
-        }
-        msg.locationMessage = loc
+      case 5:
+        msg.locationMessage = decodeLocationMessage(reader.bytes())
         break
-      }
 
       case 6: {
         const sub = protobuf.Reader.create(reader.bytes())
@@ -605,57 +2040,13 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         break
       }
 
-      case 7: {
-        const sub = protobuf.Reader.create(reader.bytes())
-        const doc: WADocumentMessage = {}
-        while (sub.pos < sub.len) {
-          const st = sub.uint32()
-          const sf = st >>> 3
-          const sw = st & 7
-          if (sf === 1 && sw === 2) doc.url = sub.string()
-          else if (sf === 2 && sw === 2) doc.mimetype = sub.string()
-          else if (sf === 3 && sw === 2) doc.title = sub.string()
-          else if (sf === 4 && sw === 2) doc.fileSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 5 && sw === 0) doc.fileLength = readUint64AsNumber(sub)
-          else if (sf === 6 && sw === 0) doc.pageCount = sub.uint32()
-          else if (sf === 7 && sw === 2) doc.mediaKey = new Uint8Array(sub.bytes())
-          else if (sf === 8 && sw === 2) doc.fileName = sub.string()
-          else if (sf === 9 && sw === 2) doc.fileEncSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 10 && sw === 2) doc.directPath = sub.string()
-          else if (sf === 11 && sw === 0) doc.mediaKeyTimestamp = readInt64AsNumber(sub)
-          else if (sf === 16 && sw === 2) doc.jpegThumbnail = new Uint8Array(sub.bytes())
-          else if (sf === 17 && sw === 2) doc.contextInfo = decodeContextInfo(sub.bytes())
-          else if (sf === 20 && sw === 2) doc.caption = sub.string()
-          else sub.skipType(sw)
-        }
-        msg.documentMessage = doc
+      case 7:
+        msg.documentMessage = decodeDocumentMessage(reader.bytes())
         break
-      }
 
-      case 8: {
-        const sub = protobuf.Reader.create(reader.bytes())
-        const aud: WAAudioMessage = {}
-        while (sub.pos < sub.len) {
-          const st = sub.uint32()
-          const sf = st >>> 3
-          const sw = st & 7
-          if (sf === 1 && sw === 2) aud.url = sub.string()
-          else if (sf === 2 && sw === 2) aud.mimetype = sub.string()
-          else if (sf === 3 && sw === 2) aud.fileSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 4 && sw === 0) aud.fileLength = readUint64AsNumber(sub)
-          else if (sf === 5 && sw === 0) aud.seconds = sub.uint32()
-          else if (sf === 6 && sw === 0) aud.ptt = sub.bool()
-          else if (sf === 7 && sw === 2) aud.mediaKey = new Uint8Array(sub.bytes())
-          else if (sf === 8 && sw === 2) aud.fileEncSha256 = new Uint8Array(sub.bytes())
-          else if (sf === 9 && sw === 2) aud.directPath = sub.string()
-          else if (sf === 10 && sw === 0) aud.mediaKeyTimestamp = readInt64AsNumber(sub)
-          else if (sf === 17 && sw === 2) aud.contextInfo = decodeContextInfo(sub.bytes())
-          else if (sf === 19 && sw === 2) aud.waveform = new Uint8Array(sub.bytes())
-          else sub.skipType(sw)
-        }
-        msg.audioMessage = aud
+      case 8:
+        msg.audioMessage = decodeAudioMessage(reader.bytes())
         break
-      }
 
       case 9:
         msg.videoMessage = decodeVideoMessage(reader.bytes())
@@ -751,6 +2142,14 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         break
       }
 
+      case 18:
+        msg.liveLocationMessage = decodeLiveLocationMessage(reader.bytes())
+        break
+
+      case 25:
+        msg.templateMessage = decodeTemplateMessage(reader.bytes())
+        break
+
       case 26: {
         const sub = protobuf.Reader.create(reader.bytes())
         const sticker: WAStickerMessage = {}
@@ -770,11 +2169,25 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
           else if (sf === 10 && sw === 0) sticker.mediaKeyTimestamp = readInt64AsNumber(sub)
           else if (sf === 13 && sw === 0) sticker.isAnimated = sub.bool()
           else if (sf === 17 && sw === 2) sticker.contextInfo = decodeContextInfo(sub.bytes())
+          else if (sf === 25 && sw === 2) sticker.emojis = sub.string()
+          else if (sf === 26 && sw === 2) sticker.audioMessage = decodeAudioMessage(sub.bytes())
           else sub.skipType(sw)
         }
         msg.stickerMessage = sticker
         break
       }
+
+      case 28:
+        msg.groupInviteMessage = decodeGroupInviteMessage(reader.bytes())
+        break
+
+      case 29:
+        msg.templateButtonReplyMessage = decodeTemplateButtonReplyMessage(reader.bytes())
+        break
+
+      case 30:
+        msg.productMessage = decodeProductMessage(reader.bytes())
+        break
 
       case 31:
         msg.deviceSentMessage = (() => {
@@ -792,12 +2205,36 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         })()
         break
 
+      case 36:
+        msg.listMessage = decodeListMessage(reader.bytes())
+        break
+
       case 37:
         msg.viewOnceMessage = decodeFutureProofMessage(reader.bytes())
         break
 
+      case 38:
+        msg.orderMessage = decodeOrderMessage(reader.bytes())
+        break
+
+      case 39:
+        msg.listResponseMessage = decodeListResponseMessage(reader.bytes())
+        break
+
       case 40:
         msg.ephemeralMessage = decodeFutureProofMessage(reader.bytes())
+        break
+
+      case 42:
+        msg.buttonsMessage = decodeButtonsMessage(reader.bytes())
+        break
+
+      case 43:
+        msg.buttonsResponseMessage = decodeButtonsResponseMessage(reader.bytes())
+        break
+
+      case 45:
+        msg.interactiveMessage = decodeInteractiveMessage(reader.bytes())
         break
 
       case 46: {
@@ -816,6 +2253,18 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         break
       }
 
+      case 48:
+        msg.interactiveResponseMessage = decodeInteractiveResponseMessage(reader.bytes())
+        break
+
+      case 49:
+        msg.pollCreationMessage = decodePollCreationMessage(reader.bytes())
+        break
+
+      case 50:
+        msg.pollUpdateMessage = decodePollUpdateMessage(reader.bytes())
+        break
+
       case 53:
         msg.documentWithCaptionMessage = decodeFutureProofMessage(reader.bytes())
         break
@@ -832,8 +2281,24 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
         msg.viewOnceMessageV2Extension = decodeFutureProofMessage(reader.bytes())
         break
 
+      case 60:
+        msg.pollCreationMessageV2 = decodePollCreationMessage(reader.bytes())
+        break
+
+      case 64:
+        msg.pollCreationMessageV3 = decodePollCreationMessage(reader.bytes())
+        break
+
       case 66:
         msg.ptvMessage = decodeVideoMessage(reader.bytes())
+        break
+
+      case 83:
+        msg.albumMessage = decodeAlbumMessage(reader.bytes())
+        break
+
+      case 134:
+        msg.audioStickerMessage = decodeFutureProofMessage(reader.bytes())
         break
 
       default:
@@ -867,23 +2332,7 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
   }
 
   if (msg.imageMessage) {
-    const img = msg.imageMessage
-    const sub = protobuf.Writer.create()
-    if (img.url !== undefined) sub.uint32(10).string(img.url)
-    if (img.mimetype !== undefined) sub.uint32(18).string(img.mimetype)
-    if (img.caption !== undefined) sub.uint32(26).string(img.caption)
-    if (img.fileSha256 !== undefined) sub.uint32(34).bytes(img.fileSha256)
-    if (img.fileLength !== undefined) sub.uint32(40).uint64(img.fileLength)
-    if (img.height !== undefined) sub.uint32(48).uint32(img.height)
-    if (img.width !== undefined) sub.uint32(56).uint32(img.width)
-    if (img.mediaKey !== undefined) sub.uint32(66).bytes(img.mediaKey)
-    if (img.fileEncSha256 !== undefined) sub.uint32(74).bytes(img.fileEncSha256)
-    if (img.directPath !== undefined) sub.uint32(90).string(img.directPath)
-    if (img.mediaKeyTimestamp !== undefined) sub.uint32(96).int64(img.mediaKeyTimestamp)
-    if (img.jpegThumbnail !== undefined) sub.uint32(130).bytes(img.jpegThumbnail)
-    if (img.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(img.contextInfo))
-    if (img.viewOnce !== undefined) sub.uint32(200).bool(img.viewOnce)
-    writer.uint32(26).bytes(sub.finish())
+    writer.uint32(26).bytes(encodeImageMessage(msg.imageMessage))
   }
 
   if (msg.contactMessage) {
@@ -891,16 +2340,7 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
   }
 
   if (msg.locationMessage) {
-    const loc = msg.locationMessage
-    const sub = protobuf.Writer.create()
-    if (loc.degreesLatitude !== undefined) sub.uint32(9).double(loc.degreesLatitude)
-    if (loc.degreesLongitude !== undefined) sub.uint32(17).double(loc.degreesLongitude)
-    if (loc.name !== undefined) sub.uint32(26).string(loc.name)
-    if (loc.address !== undefined) sub.uint32(34).string(loc.address)
-    if (loc.url !== undefined) sub.uint32(42).string(loc.url)
-    if (loc.jpegThumbnail !== undefined) sub.uint32(130).bytes(loc.jpegThumbnail)
-    if (loc.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(loc.contextInfo))
-    writer.uint32(42).bytes(sub.finish())
+    writer.uint32(42).bytes(encodeLocationMessage(msg.locationMessage))
   }
 
   if (msg.extendedTextMessage) {
@@ -917,41 +2357,11 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
   }
 
   if (msg.documentMessage) {
-    const doc = msg.documentMessage
-    const sub = protobuf.Writer.create()
-    if (doc.url !== undefined) sub.uint32(10).string(doc.url)
-    if (doc.mimetype !== undefined) sub.uint32(18).string(doc.mimetype)
-    if (doc.title !== undefined) sub.uint32(26).string(doc.title)
-    if (doc.fileSha256 !== undefined) sub.uint32(34).bytes(doc.fileSha256)
-    if (doc.fileLength !== undefined) sub.uint32(40).uint64(doc.fileLength)
-    if (doc.pageCount !== undefined) sub.uint32(48).uint32(doc.pageCount)
-    if (doc.mediaKey !== undefined) sub.uint32(58).bytes(doc.mediaKey)
-    if (doc.fileName !== undefined) sub.uint32(66).string(doc.fileName)
-    if (doc.fileEncSha256 !== undefined) sub.uint32(74).bytes(doc.fileEncSha256)
-    if (doc.directPath !== undefined) sub.uint32(82).string(doc.directPath)
-    if (doc.mediaKeyTimestamp !== undefined) sub.uint32(88).int64(doc.mediaKeyTimestamp)
-    if (doc.jpegThumbnail !== undefined) sub.uint32(130).bytes(doc.jpegThumbnail)
-    if (doc.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(doc.contextInfo))
-    if (doc.caption !== undefined) sub.uint32(162).string(doc.caption)
-    writer.uint32(58).bytes(sub.finish())
+    writer.uint32(58).bytes(encodeDocumentMessage(msg.documentMessage))
   }
 
   if (msg.audioMessage) {
-    const aud = msg.audioMessage
-    const sub = protobuf.Writer.create()
-    if (aud.url !== undefined) sub.uint32(10).string(aud.url)
-    if (aud.mimetype !== undefined) sub.uint32(18).string(aud.mimetype)
-    if (aud.fileSha256 !== undefined) sub.uint32(26).bytes(aud.fileSha256)
-    if (aud.fileLength !== undefined) sub.uint32(32).uint64(aud.fileLength)
-    if (aud.seconds !== undefined) sub.uint32(40).uint32(aud.seconds)
-    if (aud.ptt !== undefined) sub.uint32(48).bool(aud.ptt)
-    if (aud.mediaKey !== undefined) sub.uint32(58).bytes(aud.mediaKey)
-    if (aud.fileEncSha256 !== undefined) sub.uint32(66).bytes(aud.fileEncSha256)
-    if (aud.directPath !== undefined) sub.uint32(74).string(aud.directPath)
-    if (aud.mediaKeyTimestamp !== undefined) sub.uint32(80).int64(aud.mediaKeyTimestamp)
-    if (aud.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(aud.contextInfo))
-    if (aud.waveform !== undefined) sub.uint32(154).bytes(aud.waveform)
-    writer.uint32(66).bytes(sub.finish())
+    writer.uint32(66).bytes(encodeAudioMessage(msg.audioMessage))
   }
 
   if (msg.videoMessage) {
@@ -1024,6 +2434,14 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
     writer.uint32(106).bytes(sub.finish())
   }
 
+  if (msg.liveLocationMessage) {
+    writer.uint32(146).bytes(encodeLiveLocationMessage(msg.liveLocationMessage))
+  }
+
+  if (msg.templateMessage) {
+    writer.uint32(202).bytes(encodeTemplateMessage(msg.templateMessage))
+  }
+
   if (msg.stickerMessage) {
     const s = msg.stickerMessage
     const sub = protobuf.Writer.create()
@@ -1039,7 +2457,21 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
     if (s.mediaKeyTimestamp !== undefined) sub.uint32(80).int64(s.mediaKeyTimestamp)
     if (s.isAnimated !== undefined) sub.uint32(104).bool(s.isAnimated)
     if (s.contextInfo !== undefined) sub.uint32(138).bytes(encodeContextInfo(s.contextInfo))
+    if (s.emojis !== undefined) sub.uint32(202).string(s.emojis)
+    if (s.audioMessage !== undefined) sub.uint32(210).bytes(encodeAudioMessage(s.audioMessage))
     writer.uint32(210).bytes(sub.finish())
+  }
+
+  if (msg.groupInviteMessage) {
+    writer.uint32(226).bytes(encodeGroupInviteMessage(msg.groupInviteMessage))
+  }
+
+  if (msg.templateButtonReplyMessage) {
+    writer.uint32(234).bytes(encodeTemplateButtonReplyMessage(msg.templateButtonReplyMessage))
+  }
+
+  if (msg.productMessage) {
+    writer.uint32(242).bytes(encodeProductMessage(msg.productMessage))
   }
 
   if (msg.deviceSentMessage) {
@@ -1050,12 +2482,36 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
     writer.uint32(250).bytes(sub.finish())
   }
 
+  if (msg.listMessage) {
+    writer.uint32(290).bytes(encodeListMessage(msg.listMessage))
+  }
+
   if (msg.viewOnceMessage) {
     writer.uint32(298).bytes(encodeFutureProofMessage(msg.viewOnceMessage))
   }
 
+  if (msg.orderMessage) {
+    writer.uint32(306).bytes(encodeOrderMessage(msg.orderMessage))
+  }
+
+  if (msg.listResponseMessage) {
+    writer.uint32(314).bytes(encodeListResponseMessage(msg.listResponseMessage))
+  }
+
   if (msg.ephemeralMessage) {
     writer.uint32(322).bytes(encodeFutureProofMessage(msg.ephemeralMessage))
+  }
+
+  if (msg.buttonsMessage) {
+    writer.uint32(338).bytes(encodeButtonsMessage(msg.buttonsMessage))
+  }
+
+  if (msg.buttonsResponseMessage) {
+    writer.uint32(346).bytes(encodeButtonsResponseMessage(msg.buttonsResponseMessage))
+  }
+
+  if (msg.interactiveMessage) {
+    writer.uint32(362).bytes(encodeInteractiveMessage(msg.interactiveMessage))
   }
 
   if (msg.reactionMessage) {
@@ -1067,6 +2523,18 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
     writer.uint32(370).bytes(sub.finish())
   }
 
+  if (msg.interactiveResponseMessage) {
+    writer.uint32(386).bytes(encodeInteractiveResponseMessage(msg.interactiveResponseMessage))
+  }
+
+  if (msg.pollCreationMessage) {
+    writer.uint32(394).bytes(encodePollCreationMessage(msg.pollCreationMessage))
+  }
+
+  if (msg.pollUpdateMessage) {
+    writer.uint32(402).bytes(encodePollUpdateMessage(msg.pollUpdateMessage))
+  }
+
   if (msg.documentWithCaptionMessage) {
     writer.uint32(426).bytes(encodeFutureProofMessage(msg.documentWithCaptionMessage))
   }
@@ -1075,16 +2543,32 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
     writer.uint32(442).bytes(encodeFutureProofMessage(msg.viewOnceMessageV2))
   }
 
+  if (msg.editedMessage) {
+    writer.uint32(466).bytes(encodeFutureProofMessage(msg.editedMessage))
+  }
+
   if (msg.viewOnceMessageV2Extension) {
     writer.uint32(474).bytes(encodeFutureProofMessage(msg.viewOnceMessageV2Extension))
+  }
+
+  if (msg.pollCreationMessageV2) {
+    writer.uint32(482).bytes(encodePollCreationMessage(msg.pollCreationMessageV2))
+  }
+
+  if (msg.pollCreationMessageV3) {
+    writer.uint32(514).bytes(encodePollCreationMessage(msg.pollCreationMessageV3))
   }
 
   if (msg.ptvMessage) {
     writer.uint32(530).bytes(encodeVideoMessage(msg.ptvMessage))
   }
 
-  if (msg.editedMessage) {
-    writer.uint32(466).bytes(encodeFutureProofMessage(msg.editedMessage))
+  if (msg.albumMessage) {
+    writer.uint32(666).bytes(encodeAlbumMessage(msg.albumMessage))
+  }
+
+  if (msg.audioStickerMessage) {
+    writer.uint32(1074).bytes(encodeFutureProofMessage(msg.audioStickerMessage))
   }
 
   return writer.finish()
@@ -1107,7 +2591,8 @@ export function normalizeMessageContent(
       current.viewOnceMessageV2Extension?.message ??
       current.documentWithCaptionMessage?.message ??
       current.editedMessage?.message ??
-      current.deviceSentMessage?.message
+      current.deviceSentMessage?.message ??
+      current.audioStickerMessage?.message
 
     if (!inner) {
       break

@@ -37,6 +37,14 @@ export interface DownloadMediaOptions {
   headers?: Record<string, string>
   /** Valida também `fileSha256` e `fileEncSha256` quando presentes no objeto (Padrão: true) */
   verifySha256?: boolean
+  /** Número de tentativas extras após a tentativa inicial em falhas transitórias (Padrão: 0) */
+  maxRetries?: number
+  /** Delay base em milissegundos para backoff exponencial entre tentativas (Padrão: 500ms) */
+  retryDelayMs?: number
+  /** Informações de `media_conn` com hosts alternativos da CDN da Meta para fallback */
+  mediaConn?: MediaConnectionInfo
+  /** Callback opcional para buscar/renovar `media_conn` quando as tentativas iniciais falham */
+  refreshMediaConn?: (forceGet?: boolean) => Promise<MediaConnectionInfo>
 }
 
 export interface EncryptedMediaResult {
@@ -382,21 +390,122 @@ export class MediaCrypto {
   }
 }
 
-function buildDownloadCandidateUrls(downloadable: DownloadableMedia): string[] {
-  const urls: string[] = []
-  if (downloadable.url && downloadable.url.startsWith('http')) {
-    urls.push(downloadable.url)
+class MediaHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number) {
+    super(`Failed to download media from CDN: HTTP ${status}`)
+    this.name = 'MediaHttpError'
+    this.status = status
   }
+}
+
+const NON_RETRYABLE_MEDIA_ERROR_PREFIXES = [
+  'Media HMAC verification failed',
+  'Media fileSha256 verification failed',
+  'Media fileEncSha256 verification failed',
+  'Invalid mediaKey length',
+  'Unsupported media type for decryption',
+  'Encrypted media buffer is too short',
+]
+
+function isDeterministicMediaIntegrityError(err: Error): boolean {
+  return NON_RETRYABLE_MEDIA_ERROR_PREFIXES.some((prefix) => err.message.startsWith(prefix))
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599)
+}
+
+function isMediaConnFallbackHttpStatus(status: number): boolean {
+  return status === 403 || status === 404 || status === 410
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function buildDownloadCandidateUrls(
+  downloadable: DownloadableMedia,
+  mediaConn?: MediaConnectionInfo
+): string[] {
+  const urls: string[] = []
+  const addUnique = (candidate: string) => {
+    if (candidate && !urls.includes(candidate)) {
+      urls.push(candidate)
+    }
+  }
+
+  if (downloadable.url && downloadable.url.startsWith('http')) {
+    addUnique(downloadable.url)
+  }
+
   if (downloadable.directPath) {
     const normalizedPath = downloadable.directPath.startsWith('/')
       ? downloadable.directPath
       : `/${downloadable.directPath}`
-    const directUrl = `${DEFAULT_MEDIA_HOST}${normalizedPath}`
-    if (!urls.includes(directUrl)) {
-      urls.push(directUrl)
+    addUnique(`${DEFAULT_MEDIA_HOST}${normalizedPath}`)
+
+    if (mediaConn?.hosts) {
+      for (const host of mediaConn.hosts) {
+        const hostname = host.hostname?.trim()
+        if (!hostname) continue
+        const base =
+          hostname.startsWith('http://') || hostname.startsWith('https://')
+            ? hostname.replace(/\/+$/, '')
+            : `https://${hostname.replace(/\/+$/, '')}`
+        addUnique(`${base}${normalizedPath}`)
+      }
     }
   }
+
   return urls
+}
+
+async function downloadAndDecryptFromUrl(
+  url: string,
+  downloadable: DownloadableMedia,
+  type: DownloadableMediaType,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  verifySha256: boolean,
+  headers?: Record<string, string>
+): Promise<Buffer> {
+  const controller = new AbortController()
+  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Origin: 'https://web.whatsapp.com',
+        'User-Agent': BrowserProfile.getUserAgent(),
+        ...(headers ?? {}),
+      },
+      signal: controller.signal,
+    })
+
+    if (!response.ok) {
+      throw new MediaHttpError(response.status)
+    }
+
+    const arrayBuffer = await response.arrayBuffer()
+    const encryptedBytes = new Uint8Array(arrayBuffer)
+
+    return MediaCrypto.decryptMedia(
+      encryptedBytes,
+      downloadable.mediaKey!,
+      type,
+      verifySha256
+        ? {
+            fileEncSha256: downloadable.fileEncSha256,
+            fileSha256: downloadable.fileSha256,
+          }
+        : undefined
+    )
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 async function fetchAndDecryptMediaBuffer(
@@ -408,54 +517,101 @@ async function fetchAndDecryptMediaBuffer(
     throw new Error('Cannot download media: missing mediaKey')
   }
 
-  const candidateUrls = buildDownloadCandidateUrls(downloadable)
-  if (candidateUrls.length === 0) {
+  let activeMediaConn = options.mediaConn
+  const initialCandidateUrls = buildDownloadCandidateUrls(downloadable, activeMediaConn)
+  if (initialCandidateUrls.length === 0) {
     throw new Error('Cannot download media: missing url and directPath')
   }
 
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 30000
   const verifySha256 = options.verifySha256 ?? true
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 0))
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 500)
 
   let lastError: Error | undefined
+  let hasRefreshedMediaConn = false
 
-  for (const url of candidateUrls) {
-    const controller = new AbortController()
-    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const candidateUrls = buildDownloadCandidateUrls(downloadable, activeMediaConn)
+    const triedInThisAttempt = new Set<string>()
+    let hasTransientFailure = false
+    let hasFallbackEligibleFailure = false
 
-    try {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        headers: {
-          Origin: 'https://web.whatsapp.com',
-          'User-Agent': BrowserProfile.getUserAgent(),
-          ...(options.headers ?? {}),
-        },
-        signal: controller.signal,
-      })
-
-      if (!response.ok) {
-        throw new Error(`Failed to download media from CDN: HTTP ${response.status}`)
-      }
-
-      const arrayBuffer = await response.arrayBuffer()
-      const encryptedBytes = new Uint8Array(arrayBuffer)
-
-      return MediaCrypto.decryptMedia(
-        encryptedBytes,
-        downloadable.mediaKey,
-        type,
-        verifySha256
-          ? {
-              fileEncSha256: downloadable.fileEncSha256,
-              fileSha256: downloadable.fileSha256,
+    const tryUrls = async (urls: string[]): Promise<Buffer | null> => {
+      for (const url of urls) {
+        triedInThisAttempt.add(url)
+        try {
+          return await downloadAndDecryptFromUrl(
+            url,
+            downloadable,
+            type,
+            fetchImpl,
+            timeoutMs,
+            verifySha256,
+            options.headers
+          )
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err))
+          if (isDeterministicMediaIntegrityError(error)) {
+            throw error
+          }
+          lastError = error
+          if (error instanceof MediaHttpError) {
+            if (isTransientHttpStatus(error.status)) {
+              hasTransientFailure = true
+              hasFallbackEligibleFailure = true
+            } else if (isMediaConnFallbackHttpStatus(error.status)) {
+              hasFallbackEligibleFailure = true
             }
-          : undefined
-      )
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err))
-    } finally {
-      if (timer) clearTimeout(timer)
+          } else {
+            hasTransientFailure = true
+            hasFallbackEligibleFailure = true
+          }
+        }
+      }
+      return null
+    }
+
+    const result = await tryUrls(candidateUrls)
+    if (result) {
+      return result
+    }
+
+    if (hasFallbackEligibleFailure && options.refreshMediaConn && downloadable.directPath) {
+      const forceGet = hasRefreshedMediaConn
+      hasRefreshedMediaConn = true
+      try {
+        const refreshed = await options.refreshMediaConn(forceGet)
+        if (refreshed) {
+          activeMediaConn = refreshed
+          const refreshedUrls = buildDownloadCandidateUrls(downloadable, activeMediaConn).filter(
+            (url) => !triedInThisAttempt.has(url)
+          )
+          if (refreshedUrls.length > 0) {
+            const fallbackResult = await tryUrls(refreshedUrls)
+            if (fallbackResult) {
+              return fallbackResult
+            }
+          }
+        }
+      } catch {
+        // Ignora falhas ao consultar media_conn (ex.: socket desconectado/reconectando ou testes unitários)
+      }
+    }
+
+    const canRetry =
+      attempt < maxRetries &&
+      (hasTransientFailure ||
+        (hasFallbackEligibleFailure && Boolean(options.refreshMediaConn && downloadable.directPath)))
+
+    if (!canRetry) {
+      break
+    }
+
+    const backoffMs = retryDelayMs * Math.pow(2, attempt)
+    if (backoffMs > 0) {
+      await delayMs(backoffMs)
     }
   }
 
@@ -546,4 +702,38 @@ export async function downloadMediaMessage(
   }
 
   return fetchAndDecryptMediaBuffer(extracted.media, extracted.type, options)
+}
+
+/**
+ * Baixa e descriptografa ambos os arquivos de mídia (figurinha WebP + faixa de áudio Ogg/Opus)
+ * de uma mensagem de figurinha com áudio (`audioStickerMessage` / `stickerMessage.audioMessage`).
+ *
+ * @param message - Mensagem recebida (`WAMessage`) ou conteúdo Protobuf (`WAMessageContent`).
+ * @param options - Opções de download (`timeoutMs`, `headers`, `fetchImpl`, `verifySha256`).
+ * @returns Objeto `{ sticker, audio }` contendo ambos os `Buffer` descriptografados.
+ * @throws {Error} Se a mensagem não for uma figurinha com áudio válida.
+ * @example
+ * ```ts
+ * const { sticker, audio } = await downloadAudioStickerMedia(msg)
+ * ```
+ */
+export async function downloadAudioStickerMedia(
+  message: WAMessage | WAMessageContent,
+  options: DownloadMediaOptions = {}
+): Promise<{ sticker: Buffer; audio: Buffer }> {
+  const content: WAMessageContent | undefined =
+    'key' in message ? message.message : (message as WAMessageContent)
+
+  const unwrapped = normalizeMessageContent(content)
+  const stickerMsg = unwrapped?.stickerMessage
+  if (!stickerMsg || !stickerMsg.audioMessage) {
+    throw new Error('Message does not contain an audio sticker payload (stickerMessage.audioMessage)')
+  }
+
+  const [sticker, audio] = await Promise.all([
+    fetchAndDecryptMediaBuffer(stickerMsg, 'sticker', options),
+    fetchAndDecryptMediaBuffer(stickerMsg.audioMessage, 'audio', options),
+  ])
+
+  return { sticker, audio }
 }

@@ -32,6 +32,7 @@ import {
   parseMediaConnResponse,
   uploadEncryptedMediaToMeta,
   type AnyMessageContent,
+  type AudioStickerPayload,
   type DownloadMediaOptions,
   type EncryptedMediaResult,
   type MediaConnectionInfo,
@@ -1160,6 +1161,14 @@ export class WhatsAppClient extends EventEmitter {
     notification: WAHistorySyncNotification,
     downloadOptions?: DownloadMediaOptions
   ): Promise<MessagingHistorySetEvent | null> {
+    return this.enqueueHistorySyncNotification(notification, downloadOptions)
+  }
+
+  private enqueueHistorySyncNotification(
+    notification: WAHistorySyncNotification,
+    downloadOptions?: DownloadMediaOptions,
+    onProcessed?: () => void
+  ): Promise<MessagingHistorySetEvent | null> {
     const execute = async (): Promise<MessagingHistorySetEvent | null> => {
       const shouldSync = this.config.shouldSyncHistoryMessage
         ? this.config.shouldSyncHistoryMessage({
@@ -1170,6 +1179,7 @@ export class WhatsAppClient extends EventEmitter {
         : this.config.syncFullHistory === true || notification.syncType !== HistorySyncType.FULL
 
       if (!shouldSync) {
+        onProcessed?.()
         return null
       }
 
@@ -1180,6 +1190,14 @@ export class WhatsAppClient extends EventEmitter {
       ) {
         rawHistoryBytes = notification.initialHistBootstrapInlinePayload
       } else if (notification.mediaKey && notification.directPath) {
+        const effectiveDownloadOptions: DownloadMediaOptions = {
+          ...downloadOptions,
+          maxRetries: downloadOptions?.maxRetries ?? 3,
+          retryDelayMs: downloadOptions?.retryDelayMs ?? 500,
+          refreshMediaConn:
+            downloadOptions?.refreshMediaConn ??
+            (async (forceGet = false) => this.refreshMediaConn(forceGet)),
+        }
         const stream = await downloadContentFromMessage(
           {
             mediaKey: notification.mediaKey,
@@ -1188,7 +1206,7 @@ export class WhatsAppClient extends EventEmitter {
             fileEncSha256: notification.fileEncSha256,
           },
           'md-msg-hist',
-          downloadOptions
+          effectiveDownloadOptions
         )
         const chunks: Buffer[] = []
         for await (const chunk of stream) {
@@ -1198,6 +1216,7 @@ export class WhatsAppClient extends EventEmitter {
       }
 
       if (!rawHistoryBytes || rawHistoryBytes.length === 0) {
+        onProcessed?.()
         return null
       }
 
@@ -1219,11 +1238,20 @@ export class WhatsAppClient extends EventEmitter {
             }
             for (const msg of conv.messages) {
               const rjid = msg.key.remoteJid
-              if (!rjid) continue
-              if (rjid.endsWith('@lid')) {
-                lidsToLookup.add(rjid)
-              } else if (!isNonUser(rjid)) {
-                pnsToLookup.add(rjid)
+              if (rjid) {
+                if (rjid.endsWith('@lid')) {
+                  lidsToLookup.add(rjid)
+                } else if (!isNonUser(rjid)) {
+                  pnsToLookup.add(rjid)
+                }
+              }
+              const participant = msg.key.participant
+              if (participant && !isNonUser(participant)) {
+                if (participant.endsWith('@lid')) {
+                  lidsToLookup.add(participant)
+                } else {
+                  pnsToLookup.add(participant)
+                }
               }
             }
           }
@@ -1248,7 +1276,8 @@ export class WhatsAppClient extends EventEmitter {
       const { event, lidMappings } = buildHistorySyncEvent(
         decodedHistory,
         notification,
-        knownLidMappings
+        knownLidMappings,
+        { syncFullHistory: this.config.syncFullHistory === true }
       )
 
       if (this.signal && lidMappings.length > 0) {
@@ -1262,6 +1291,7 @@ export class WhatsAppClient extends EventEmitter {
         }
       }
 
+      onProcessed?.()
       this.emit('messaging-history.set', event)
       return event
     }
@@ -1306,11 +1336,16 @@ export class WhatsAppClient extends EventEmitter {
 
       const isIgnored = Boolean(this.config.shouldIgnoreJid?.(message.key.remoteJid))
       const isDecryptionFailure = message.messageStubType === MessageStubType.CIPHERTEXT
+      const unwrapped = !isIgnored ? normalizeMessageContent(message.message) : undefined
+      const protocolMsg = unwrapped?.protocolMessage
+      const isHistorySyncNotification = Boolean(
+        !isDecryptionFailure &&
+          !isIgnored &&
+          protocolMsg?.type === ProtocolMessageType.HISTORY_SYNC_NOTIFICATION &&
+          protocolMsg.historySyncNotification
+      )
 
       if (!isDecryptionFailure) {
-        if (dedupKey) {
-          this.rememberProcessedMessage(dedupKey, message.key.fromMe, isIgnored)
-        }
         const msgId =
           typeof node.attrs.id === 'string' && node.attrs.id.length > 0
             ? node.attrs.id
@@ -1320,8 +1355,15 @@ export class WhatsAppClient extends EventEmitter {
         if (msgId) {
           this.msgRetryCounterMap.delete(msgId)
         }
-        if (!isIgnored) {
-          this.sendDeliveryReceipt(node, message.key.fromMe)
+        // Para HISTORY_SYNC_NOTIFICATION, o <receipt type="peer_msg"> e o registro de deduplicação
+        // só são enviados após a conclusão do download/processamento do blob na CDN.
+        if (!isHistorySyncNotification) {
+          if (dedupKey) {
+            this.rememberProcessedMessage(dedupKey, message.key.fromMe, isIgnored)
+          }
+          if (!isIgnored) {
+            this.sendDeliveryReceipt(node, message.key.fromMe)
+          }
         }
       } else if (!isIgnored) {
         await this.sendRetryRequest(node, message.messageStubParameters ?? [])
@@ -1330,9 +1372,6 @@ export class WhatsAppClient extends EventEmitter {
       if (isIgnored) {
         return
       }
-
-      const unwrapped = normalizeMessageContent(message.message)
-      const protocolMsg = unwrapped?.protocolMessage
 
       // 1. Revogação ("Apagar para todos") -> `messages.delete`
       if (protocolMsg?.type === ProtocolMessageType.REVOKE && protocolMsg.key?.id) {
@@ -1381,16 +1420,22 @@ export class WhatsAppClient extends EventEmitter {
 
       // 3. Notificação de sincronização de histórico -> `messaging-history.set`
       // Enfileirado na fila dedicada `historySyncChain` (fora da fila de decriptação Signal)
-      // para preservar a ordem dos chunks sem bloquear mensagens em tempo real durante downloads da CDN
-      if (
-        protocolMsg?.type === ProtocolMessageType.HISTORY_SYNC_NOTIFICATION &&
-        protocolMsg.historySyncNotification
-      ) {
-        void this.processHistorySyncNotification(protocolMsg.historySyncNotification).catch(
-          (err) => {
-            this.emit('error', err instanceof Error ? err : new Error(String(err)))
+      // para preservar a ordem dos chunks sem bloquear mensagens em tempo real durante downloads da CDN.
+      // O `<receipt type="peer_msg">` e a marcação como processado só ocorrem após conclusão bem-sucedida
+      // (ou descarte intencional via `shouldSync === false`), nunca em falha definitiva de download.
+      if (isHistorySyncNotification && protocolMsg?.historySyncNotification) {
+        void this.enqueueHistorySyncNotification(
+          protocolMsg.historySyncNotification,
+          undefined,
+          () => {
+            if (dedupKey) {
+              this.rememberProcessedMessage(dedupKey, message.key.fromMe, false)
+            }
+            this.sendDeliveryReceipt(node, message.key.fromMe)
           }
-        )
+        ).catch((err) => {
+          this.emit('error', err instanceof Error ? err : new Error(String(err)))
+        })
         return
       }
 
@@ -1913,6 +1958,11 @@ export class WhatsAppClient extends EventEmitter {
         'oldestMsgKey with valid remoteJid and id is required to call fetchMessageHistory()'
       )
     }
+    if (!this.signal) {
+      throw new Error(
+        'Signal engine is not initialized: cannot encrypt peer message in fetchMessageHistory()'
+      )
+    }
 
     const safeCount = Math.min(50, Math.max(1, Math.trunc(count) || 50))
     const rawTs = oldestMsgTimestamp ?? Math.floor(Date.now() / 1000)
@@ -1937,25 +1987,43 @@ export class WhatsAppClient extends EventEmitter {
     const messageId = MessageBuilder.generateMessageId()
     const timestamp = Math.floor(Date.now() / 1000)
     const meJid = normalizeUserJid(this.auth.creds.me.id)
+    const meLid = this.normalizeLidUserJid(this.auth.creds.me.lid)
     const padded = padRandomMax16(encodeWAMessage(protoMessage))
 
-    let childNode: BinaryNode
-    if (this.signal) {
-      const address = this.signal.jidToSignalAddress(meJid)
-      const existingSession = await this.signal.getSession(address)
-      if (existingSession) {
-        const encrypted = await this.signal.encryptMessage(meJid, padded, undefined, this.auth.creds)
-        childNode = BinaryProtocol.createNode(
-          'enc',
-          { v: '2', type: encrypted.type },
-          encrypted.ciphertext
-        )
-      } else {
-        childNode = BinaryProtocol.createNode('plaintext', {}, encodeWAMessage(protoMessage))
+    let sessionJid: string | undefined
+    if (meLid) {
+      const lidSession = await this.signal.getSession(this.signal.jidToSignalAddress(meLid))
+      if (lidSession) {
+        sessionJid = meLid
       }
-    } else {
-      childNode = BinaryProtocol.createNode('plaintext', {}, encodeWAMessage(protoMessage))
     }
+    if (!sessionJid) {
+      const pnSession = await this.signal.getSession(this.signal.jidToSignalAddress(meJid))
+      if (pnSession) {
+        sessionJid = meJid
+      }
+    }
+
+    let encrypted: { type: 'pkmsg' | 'msg'; ciphertext: Uint8Array }
+    if (sessionJid) {
+      encrypted = await this.signal.encryptMessage(sessionJid, padded, undefined, this.auth.creds)
+    } else {
+      const targetJid = meLid ?? meJid
+      const bundles = await this.fetchPreKeyBundles([targetJid])
+      const bundle = bundles[targetJid] ?? bundles[meJid]
+      if (!bundle) {
+        throw new Error(
+          `Failed to establish Signal session for primary device (${targetJid}): missing PreKeyBundle`
+        )
+      }
+      encrypted = await this.signal.encryptMessage(targetJid, padded, bundle, this.auth.creds)
+    }
+
+    const childNode = BinaryProtocol.createNode(
+      'enc',
+      { v: '2', type: encrypted.type },
+      encrypted.ciphertext
+    )
 
     const peerNode = BinaryProtocol.createNode(
       'message',
@@ -2634,7 +2702,7 @@ export class WhatsAppClient extends EventEmitter {
    * recursos anti-ban, simulação humana e fila inteligente de rate limiting.
    *
    * Suporta texto (com `linkPreview`), imagem, vídeo/GIF/PTV, áudio/PTT (com `seconds`), figurinha (`sticker`),
-   * documentos, localização, contatos e reações.
+   * figurinha com áudio (`audioSticker`), documentos, localização, contatos e reações.
    *
    * @param jid - O identificador JID de destino (ex: `5511999999999@s.whatsapp.net` ou `123456-789@g.us`).
    * @param content - Conteúdo da mensagem: texto simples em string ou objeto estruturado (`{ text }`, `{ image }`, `{ audio }`, `{ sticker }`, etc).
@@ -2666,6 +2734,37 @@ export class WhatsAppClient extends EventEmitter {
     }
 
     return this.internalSendMessage(jid, content, options)
+  }
+
+  /**
+   * Envia uma figurinha com áudio (Sound Sticker / `audioStickerMessage`, campo Protobuf `134`).
+   *
+   * Faz o upload criptografado na CDN da Meta tanto da figurinha WebP quanto da faixa de áudio
+   * Ogg/Opus, injeta automaticamente o chunk EXIF com `sound-sha256` no WebP (quando aplicável)
+   * e cifra o envelope completo via Signal E2EE (1:1 ou grupos).
+   *
+   * @param jid - O identificador JID de destino (ex: `5511999999999@s.whatsapp.net` ou `123456-789@g.us`).
+   * @param payload - Dados da figurinha WebP + áudio Ogg/Opus e metadados opcionais (`seconds`, `emojis`, `packName`, etc.).
+   * @param options - Opções adicionais de envio (`quoted`, `timestamp`, `remoteBundle`, `uploadMedia`).
+   * @returns Objeto `SendMessageResult` contendo `key`, `messageTimestamp`, `messageId` e `message`.
+   * @example
+   * ```ts
+   * const result = await client.sendAudioSticker('5511999999999@s.whatsapp.net', {
+   *   sticker: webpBuffer,
+   *   audio: opusBuffer,
+   *   seconds: 4,
+   *   emojis: ['🔊', '😂'],
+   *   packName: 'Meus Sons',
+   *   packPublisher: 'CDWA',
+   * })
+   * ```
+   */
+  async sendAudioSticker(
+    jid: string,
+    payload: AudioStickerPayload,
+    options: MessageOptions = {}
+  ): Promise<SendMessageResult> {
+    return this.sendMessage(jid, { audioSticker: payload }, options)
   }
 
   /**

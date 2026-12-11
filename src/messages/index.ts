@@ -1,5 +1,6 @@
 export * from './types.js'
 export * from './media.js'
+export * from './webpExif.js'
 export * from './builder.js'
 export * from './proto.js'
 export * from './decoder.js'

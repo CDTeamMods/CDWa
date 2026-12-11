@@ -343,7 +343,7 @@ describe('WhatsAppClient Synchronization Events', () => {
             },
           ],
         },
-        // 6. Grupo (@g.us) -> não deve receber pnJid, lidJid nem remoteJidAlt
+        // 6. Grupo (@g.us) -> não deve receber pnJid, lidJid nem remoteJidAlt, mas enriquece participantAlt
         {
           id: '120363042000000000@g.us',
           name: 'Grupo Teste',
@@ -358,39 +358,59 @@ describe('WhatsAppClient Synchronization Events', () => {
               message: { conversation: 'Oi grupo' },
               messageTimestamp: 1733010007,
             },
+            {
+              key: {
+                remoteJid: '120363042000000000@g.us',
+                fromMe: false,
+                id: 'MSG-GROUP-PN-PARTICIPANT',
+                participant: '5511922222222@s.whatsapp.net',
+              },
+              message: { conversation: 'Oi grupo via PN' },
+              messageTimestamp: 1733010008,
+            },
+            {
+              key: {
+                remoteJid: '120363042000000000@g.us',
+                fromMe: false,
+                id: 'MSG-GROUP-KEEP-PARTICIPANT-ALT',
+                participant: '666000666@lid',
+                participantAlt: '5511966666666@s.whatsapp.net',
+              },
+              message: { conversation: 'Já tinha participantAlt' },
+              messageTimestamp: 1733010009,
+            },
           ],
         },
       ],
     })
 
-    // Verifica event.chats preservando pnJid e lidJid
+    // Verifica event.chats preservando pnJid e lidJid sem duplicar mensagens em chat.messages
     const chat1 = event.chats.find((c) => c.id === '333000333@lid')!
     expect(chat1.pnJid).toBe('5511933333333@s.whatsapp.net')
     expect(chat1.lidJid).toBe('333000333@lid')
-    expect(chat1.messages?.[0]!.key.remoteJidAlt).toBe('5511933333333@s.whatsapp.net')
-    expect(chat1.messages?.[1]!.key.remoteJidAlt).toBe('5511999990000@s.whatsapp.net')
+    expect(chat1.messages).toBeUndefined()
 
     const chat2 = event.chats.find((c) => c.id === '111000111@lid')!
     expect(chat2.pnJid).toBe('5511911111111@s.whatsapp.net')
-    expect(chat2.messages?.[0]!.key.remoteJidAlt).toBe('5511911111111@s.whatsapp.net')
+    expect(chat2.messages).toBeUndefined()
 
     const chat3 = event.chats.find((c) => c.id === '222000222@lid')!
     expect(chat3.pnJid).toBe('5511922222222@s.whatsapp.net')
-    expect(chat3.messages?.[0]!.key.remoteJidAlt).toBe('5511922222222@s.whatsapp.net')
+    expect(chat3.messages).toBeUndefined()
 
     const chat4 = event.chats.find((c) => c.id === '5511944444444@s.whatsapp.net')!
-    expect(chat4.messages?.[0]!.key.remoteJidAlt).toBe('5511944444444@s.whatsapp.net')
+    expect(chat4.messages).toBeUndefined()
 
     const chat5 = event.chats.find((c) => c.id === '5511955555555@s.whatsapp.net')!
     expect(chat5.lidJid).toBe('555000555@lid')
-    expect(chat5.messages?.[0]!.key.remoteJidAlt).toBe('555000555@lid')
+    expect(chat5.messages).toBeUndefined()
 
     const chatGroup = event.chats.find((c) => c.id === '120363042000000000@g.us')!
     expect(chatGroup.pnJid).toBeUndefined()
     expect(chatGroup.lidJid).toBeUndefined()
-    expect(chatGroup.messages?.[0]!.key.remoteJidAlt).toBeUndefined()
+    expect(chatGroup.messages).toBeUndefined()
 
-    // Verifica event.messages com remoteJidAlt propagado
+    // Verifica event.messages com remoteJidAlt e participantAlt propagados
     const byId = new Map(event.messages.map((m) => [m.key.id, m]))
     expect(byId.get('MSG-LID-EXPLICIT')?.key.remoteJidAlt).toBe('5511933333333@s.whatsapp.net')
     expect(byId.get('MSG-KEEP-ALT')?.key.remoteJidAlt).toBe('5511999990000@s.whatsapp.net')
@@ -399,6 +419,13 @@ describe('WhatsAppClient Synchronization Events', () => {
     expect(byId.get('MSG-PN-CONV-LID-MSG')?.key.remoteJidAlt).toBe('5511944444444@s.whatsapp.net')
     expect(byId.get('MSG-PN-WITH-LID')?.key.remoteJidAlt).toBe('555000555@lid')
     expect(byId.get('MSG-GROUP')?.key.remoteJidAlt).toBeUndefined()
+    expect(byId.get('MSG-GROUP')?.key.participantAlt).toBe('5511911111111@s.whatsapp.net')
+    expect(byId.get('MSG-GROUP-PN-PARTICIPANT')?.key.remoteJidAlt).toBeUndefined()
+    expect(byId.get('MSG-GROUP-PN-PARTICIPANT')?.key.participantAlt).toBe('222000222@lid')
+    expect(byId.get('MSG-GROUP-KEEP-PARTICIPANT-ALT')?.key.remoteJidAlt).toBeUndefined()
+    expect(byId.get('MSG-GROUP-KEEP-PARTICIPANT-ALT')?.key.participantAlt).toBe(
+      '5511966666666@s.whatsapp.net'
+    )
 
     // Verifica que mapeamentos descobertos também foram registrados em lidMappings
     expect(lidMappings).toContainEqual({
@@ -409,6 +436,138 @@ describe('WhatsAppClient Synchronization Events', () => {
       lid: '333000333@lid',
       pn: '5511933333333@s.whatsapp.net',
     })
+    expect(lidMappings).toContainEqual({
+      lid: '666000666@lid',
+      pn: '5511966666666@s.whatsapp.net',
+    })
+  })
+
+  it('deve emitir isLatest: true apenas ao concluir a fase final conforme syncFullHistory', () => {
+    const baseHistory = {
+      conversations: [],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    }
+
+    // Fases intermediárias/auxiliares nunca emitem isLatest mesmo com progress: 100
+    for (const phase of [
+      HistorySyncType.INITIAL_BOOTSTRAP,
+      HistorySyncType.INITIAL_STATUS_V3,
+      HistorySyncType.PUSH_NAME,
+      HistorySyncType.NON_BLOCKING_DATA,
+      HistorySyncType.ON_DEMAND,
+    ]) {
+      expect(
+        buildHistorySyncEvent({ ...baseHistory, syncType: phase, progress: 100 }).event.isLatest
+      ).toBeUndefined()
+      expect(
+        buildHistorySyncEvent({ ...baseHistory, syncType: phase, progress: 100 }, undefined, undefined, {
+          syncFullHistory: true,
+        }).event.isLatest
+      ).toBeUndefined()
+    }
+
+    // Com syncFullHistory: false (padrão) -> fase final é RECENT
+    expect(
+      buildHistorySyncEvent({ ...baseHistory, syncType: HistorySyncType.RECENT, progress: 100 }).event
+        .isLatest
+    ).toBe(true)
+    expect(
+      buildHistorySyncEvent({ ...baseHistory, syncType: HistorySyncType.RECENT, progress: 50 }).event
+        .isLatest
+    ).toBeUndefined()
+    expect(
+      buildHistorySyncEvent({ ...baseHistory, syncType: HistorySyncType.FULL, progress: 100 }).event
+        .isLatest
+    ).toBeUndefined()
+
+    // Com syncFullHistory: true -> fase final é FULL
+    expect(
+      buildHistorySyncEvent(
+        { ...baseHistory, syncType: HistorySyncType.RECENT, progress: 100 },
+        undefined,
+        undefined,
+        { syncFullHistory: true }
+      ).event.isLatest
+    ).toBeUndefined()
+    expect(
+      buildHistorySyncEvent(
+        { ...baseHistory, syncType: HistorySyncType.FULL, progress: 100 },
+        undefined,
+        undefined,
+        { syncFullHistory: true }
+      ).event.isLatest
+    ).toBe(true)
+    expect(
+      buildHistorySyncEvent(
+        { ...baseHistory, syncType: HistorySyncType.FULL, progress: 80 },
+        undefined,
+        undefined,
+        { syncFullHistory: true }
+      ).event.isLatest
+    ).toBeUndefined()
+  })
+
+  it('deve enriquecer participantAlt em mensagens de grupo via LIDMappingStore em processHistorySyncNotification', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth, syncFullHistory: false })
+
+    // Pré-popula o LIDMappingStore com dois pares (LID -> PN e PN -> LID)
+    await sock.signal!.storeLIDPNMappings([
+      { lid: '888000888@lid', pn: '5511988888888@s.whatsapp.net' },
+      { lid: '999000999@lid', pn: '5511999998888@s.whatsapp.net' },
+    ])
+
+    const groupHistoryRaw = encodeHistorySync({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      conversations: [
+        {
+          id: '120363042000000123@g.us',
+          name: 'Grupo Lookup Store',
+          messages: [
+            {
+              key: {
+                remoteJid: '120363042000000123@g.us',
+                fromMe: false,
+                id: 'GRP-STORE-LID',
+                participant: '888000888@lid',
+              },
+              message: { conversation: 'Participante LID' },
+              messageTimestamp: 1733030001,
+            },
+            {
+              key: {
+                remoteJid: '120363042000000123@g.us',
+                fromMe: false,
+                id: 'GRP-STORE-PN',
+                participant: '5511999998888@s.whatsapp.net',
+              },
+              message: { conversation: 'Participante PN' },
+              messageTimestamp: 1733030002,
+            },
+          ],
+        },
+      ],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    })
+
+    const event = await sock.processHistorySyncNotification({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      initialHistBootstrapInlinePayload: new Uint8Array(deflateSync(groupHistoryRaw)),
+    })
+
+    expect(event).not.toBeNull()
+    expect(event!.isLatest).toBe(true)
+    expect(event!.chats[0]!.messages).toBeUndefined()
+    const byId = new Map(event!.messages.map((m) => [m.key.id, m]))
+    expect(byId.get('GRP-STORE-LID')?.key.remoteJidAlt).toBeUndefined()
+    expect(byId.get('GRP-STORE-LID')?.key.participantAlt).toBe('5511988888888@s.whatsapp.net')
+    expect(byId.get('GRP-STORE-PN')?.key.remoteJidAlt).toBeUndefined()
+    expect(byId.get('GRP-STORE-PN')?.key.participantAlt).toBe('999000999@lid')
   })
 
   it('deve serializar chunks de HistorySync em fila FIFO, propagando mapeamentos LID <-> PN entre chunks sem travar após erro', async () => {
@@ -833,5 +992,113 @@ describe('WhatsAppClient Synchronization Events', () => {
     expect(chatsUpserts[0]![0]!.id).toBe(groupJid)
     expect(chatsUpdates).toContainEqual([{ id: userJid, archived: true }])
     expect(chatsDeletes).toEqual([['5511666666666@s.whatsapp.net']])
+  })
+
+  it('processHistorySyncNotification deve recuperar chunk após falhas transitórias e via fallback de media_conn', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth, syncFullHistory: true })
+
+    const rawHistory = encodeHistorySync({
+      syncType: HistorySyncType.RECENT,
+      progress: 100,
+      conversations: [
+        {
+          id: '5511988887777@s.whatsapp.net',
+          name: 'Recuperado',
+          messages: [
+            {
+              key: { remoteJid: '5511988887777@s.whatsapp.net', fromMe: false, id: 'REC-1' },
+              message: { conversation: 'Chunk recuperado com retry + media_conn' },
+              messageTimestamp: 1733030000,
+            },
+          ],
+        },
+      ],
+      pushnames: [],
+      phoneNumberToLidMappings: [],
+    })
+    const encryptedHist = MediaCrypto.encryptMedia(new Uint8Array(deflateSync(rawHistory)), 'md-msg-hist')
+
+    // 1. Recuperação via retry após falhas transitórias (erro de rede + HTTP 503)
+    let transientCalls = 0
+    const transientFetch = vi.fn(async () => {
+      transientCalls++
+      if (transientCalls === 1) {
+        throw new TypeError('network reset during reconnect')
+      }
+      if (transientCalls === 2) {
+        return { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0) } as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          encryptedHist.ciphertext.buffer.slice(
+            encryptedHist.ciphertext.byteOffset,
+            encryptedHist.ciphertext.byteOffset + encryptedHist.ciphertext.byteLength
+          ),
+      } as Response
+    }) as unknown as typeof fetch
+
+    const ev1 = await sock.processHistorySyncNotification(
+      {
+        syncType: HistorySyncType.RECENT,
+        mediaKey: encryptedHist.mediaKey,
+        directPath: '/v/t62.7118-24/transient.enc',
+        fileSha256: encryptedHist.fileSha256,
+        fileEncSha256: encryptedHist.fileEncSha256,
+        progress: 100,
+      },
+      { fetchImpl: transientFetch, retryDelayMs: 5 }
+    )
+
+    expect(transientCalls).toBe(3)
+    expect(ev1?.messages[0]!.key.id).toBe('REC-1')
+
+    // 2. Recuperação via fallback automático para host retornado por sock.refreshMediaConn()
+    const refreshSpy = vi.spyOn(sock, 'refreshMediaConn').mockResolvedValue({
+      auth: 'media-auth-token',
+      ttl: 3600,
+      fetchDate: new Date(),
+      hosts: [{ hostname: 'mmg-alt-cdn.whatsapp.net' }],
+    })
+
+    const fallbackUrls: string[] = []
+    const fallbackFetch = vi.fn(async (url: string | URL) => {
+      const urlStr = String(url)
+      fallbackUrls.push(urlStr)
+      if (urlStr.includes('mmg-alt-cdn.whatsapp.net')) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () =>
+            encryptedHist.ciphertext.buffer.slice(
+              encryptedHist.ciphertext.byteOffset,
+              encryptedHist.ciphertext.byteOffset + encryptedHist.ciphertext.byteLength
+            ),
+        } as Response
+      }
+      return { ok: false, status: 403, arrayBuffer: async () => new ArrayBuffer(0) } as Response
+    }) as unknown as typeof fetch
+
+    const ev2 = await sock.processHistorySyncNotification(
+      {
+        syncType: HistorySyncType.RECENT,
+        mediaKey: encryptedHist.mediaKey,
+        directPath: '/v/t62.7118-24/fallback-cdn.enc',
+        fileSha256: encryptedHist.fileSha256,
+        fileEncSha256: encryptedHist.fileEncSha256,
+        progress: 100,
+      },
+      { fetchImpl: fallbackFetch, retryDelayMs: 5 }
+    )
+
+    expect(refreshSpy).toHaveBeenCalledWith(false)
+    expect(fallbackUrls).toEqual([
+      'https://mmg.whatsapp.net/v/t62.7118-24/fallback-cdn.enc',
+      'https://mmg-alt-cdn.whatsapp.net/v/t62.7118-24/fallback-cdn.enc',
+    ])
+    expect(ev2?.messages[0]!.key.id).toBe('REC-1')
   })
 })

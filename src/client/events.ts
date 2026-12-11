@@ -1,5 +1,6 @@
 import { BinaryProtocol } from '../binary/index.js'
 import {
+  HistorySyncType,
   WAMessageStatus,
   type HistorySyncTypeValue,
   type WAHistorySync,
@@ -517,7 +518,8 @@ function normalizeLidJid(raw?: string): string | undefined {
 export function buildHistorySyncEvent(
   history: WAHistorySync,
   notification?: WAHistorySyncNotification,
-  knownLidMappings?: LIDPNPair[]
+  knownLidMappings?: LIDPNPair[],
+  options?: { syncFullHistory?: boolean }
 ): { event: MessagingHistorySetEvent; lidMappings: LIDPNPair[] } {
   const chats: Chat[] = []
   const messages: WAMessage[] = []
@@ -617,7 +619,38 @@ export function buildHistorySyncEvent(
         }
       }
 
-      if (remoteJid === msg.key.remoteJid && remoteJidAlt === msg.key.remoteJidAlt) {
+      const participant = msg.key.participant
+      let participantAlt = msg.key.participantAlt
+
+      if (participant && !isNonUserJid(participant)) {
+        if (!participantAlt) {
+          if (participant.endsWith('@lid')) {
+            const partLidKey = normalizeLidJid(participant)
+            const resolvedPn = partLidKey ? lidToPn.get(partLidKey) : undefined
+            if (resolvedPn) {
+              participantAlt = resolvedPn
+              registerMapping(participant, resolvedPn)
+            }
+          } else {
+            const partPnKey = normalizePnJid(participant)
+            const resolvedLid = partPnKey ? pnToLid.get(partPnKey) : undefined
+            if (resolvedLid) {
+              participantAlt = resolvedLid
+              registerMapping(resolvedLid, participant)
+            }
+          }
+        } else if (participant.endsWith('@lid') && !participantAlt.endsWith('@lid')) {
+          registerMapping(participant, participantAlt)
+        } else if (!participant.endsWith('@lid') && participantAlt.endsWith('@lid')) {
+          registerMapping(participantAlt, participant)
+        }
+      }
+
+      if (
+        remoteJid === msg.key.remoteJid &&
+        remoteJidAlt === msg.key.remoteJidAlt &&
+        participantAlt === msg.key.participantAlt
+      ) {
         return msg
       }
 
@@ -627,6 +660,7 @@ export function buildHistorySyncEvent(
           ...msg.key,
           remoteJid,
           ...(remoteJidAlt ? { remoteJidAlt } : {}),
+          ...(participantAlt ? { participantAlt } : {}),
         },
       }
     })
@@ -641,7 +675,6 @@ export function buildHistorySyncEvent(
         : {}),
       ...(conv.unreadCount !== undefined ? { unreadCount: conv.unreadCount } : {}),
       ...(conv.archived !== undefined ? { archived: conv.archived } : {}),
-      ...(enrichedMessages.length > 0 ? { messages: enrichedMessages } : {}),
     })
 
     if (!convIsNonUser && (conv.name || chatPnJid || chatLidJid)) {
@@ -658,13 +691,16 @@ export function buildHistorySyncEvent(
   }
 
   const progress = history.progress ?? notification?.progress
+  const syncType = history.syncType ?? notification?.syncType
+  const finalSyncType = options?.syncFullHistory ? HistorySyncType.FULL : HistorySyncType.RECENT
+  const isLatest = progress === 100 && syncType === finalSyncType
   const event: MessagingHistorySetEvent = {
     chats,
     contacts: Array.from(contactsMap.values()),
     messages,
-    syncType: history.syncType ?? notification?.syncType,
+    syncType,
     ...(progress !== undefined ? { progress } : {}),
-    ...(progress === 100 ? { isLatest: true } : {}),
+    ...(isLatest ? { isLatest: true } : {}),
     ...(notification?.peerDataOperationRequestId
       ? { peerDataRequestSessionId: notification.peerDataOperationRequestId }
       : {}),

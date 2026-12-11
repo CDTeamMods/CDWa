@@ -91,14 +91,45 @@ console.log(res.key.id, res.messageTimestamp)</code></pre>
   height: 512,
 })</code></pre>
 
-      <h2>6. Documentos</h2>
+      <h2>6. Figurinhas com Áudio (Sound Stickers) 🔊</h2>
+      <p>
+        O CDWA suporta nativamente as <strong>figurinhas com áudio</strong> do WhatsApp (envelope Protobuf <code>audioStickerMessage</code> no campo <code>134</code> com <code>StickerMessage.audioMessage</code> no campo <code>26</code>). O envio faz upload criptografado na CDN da Meta tanto do arquivo <strong>WebP</strong> quanto do áudio <strong>Ogg/Opus</strong>, e injeta automaticamente o chunk <code>EXIF</code> com <code>sound-sha256</code> no WebP para vinculação no cliente oficial.
+      </p>
+      <p>
+        <strong>Requisitos recomendados pelo WhatsApp:</strong> figurinha WebP animada em <code>512x512</code> e faixa de áudio em <code>audio/ogg; codecs=opus</code> (mono, 48 kHz, até ~10 segundos).
+      </p>
+      <pre><code>import fs from 'fs'
+
+const webpBuffer = fs.readFileSync('./figurinha-animada.webp')
+const opusBuffer = fs.readFileSync('./som.ogg')
+
+// Opção A: método dedicado sendAudioSticker()
+await sock.sendAudioSticker(jid, {
+  sticker: webpBuffer, // Buffer, Uint8Array, { url } ou { stream }
+  audio: opusBuffer,   // Buffer, Uint8Array, { url } ou { stream }
+  seconds: 4,          // Duração do áudio em segundos
+  emojis: ['🔊', '😂'], // Opcional (padrão: '🔊')
+  packName: 'Meus Sons',
+  packPublisher: 'CDWA',
+})
+
+// Opção B: via sendMessage() tradicional
+await sock.sendMessage(jid, {
+  audioSticker: {
+    sticker: { url: 'https://exemplo.com/sticker.webp' },
+    audio: { url: 'https://exemplo.com/som.ogg' },
+    seconds: 5,
+  },
+})</code></pre>
+
+      <h2>7. Documentos</h2>
       <pre><code>await sock.sendMessage(jid, {
   document: { url: 'https://exemplo.com/arquivo.pdf' },
   mimetype: 'application/pdf',
   fileName: 'documento.pdf',
 })</code></pre>
 
-      <h2>7. Localização GPS</h2>
+      <h2>8. Localização GPS</h2>
       <pre><code>await sock.sendMessage(jid, {
   location: {
     degreesLatitude: -23.55052,
@@ -108,7 +139,7 @@ console.log(res.key.id, res.messageTimestamp)</code></pre>
   },
 })</code></pre>
 
-      <h2>8. Reações com Emojis</h2>
+      <h2>9. Reações com Emojis</h2>
       <pre><code>await sock.sendMessage(jid, {
   react: {
     text: '🚀',

@@ -141,6 +141,51 @@ export interface StickerMessageContent {
 }
 
 /**
+ * Payload de uma figurinha com áudio (Sound Sticker / `audioStickerMessage`).
+ * Combina um arquivo WebP (512x512, preferencialmente animado) com uma faixa de áudio Ogg/Opus.
+ */
+export interface AudioStickerPayload {
+  /** Buffer, Uint8Array, URL ou Stream da figurinha WebP (512x512) */
+  sticker: MediaData
+  /** Buffer, Uint8Array, URL ou Stream do áudio acompanhante (Ogg/Opus mono 48 kHz, até ~10s) */
+  audio: MediaData
+  /** Tipo MIME da figurinha (padrão: `image/webp`) */
+  mimetype?: string
+  /** Tipo MIME do áudio (padrão: `audio/ogg; codecs=opus`) */
+  audioMimetype?: string
+  /** Largura da figurinha em pixels (padrão: 512) */
+  width?: number
+  /** Altura da figurinha em pixels (padrão: 512) */
+  height?: number
+  /** Indica se a figurinha é animada (padrão: `true`, exigido pelo WhatsApp para figurinhas com som) */
+  isAnimated?: boolean
+  /** Duração do áudio em segundos (opcional, recomendado entre 1 e 10) */
+  seconds?: number
+  /** Emojis associados à figurinha (padrão: `'🔊'`) */
+  emojis?: string | string[]
+  /** Forma de onda (waveform) opcional em bytes para o áudio */
+  waveform?: Uint8Array
+  /** ID do pacote de figurinhas injetado no EXIF do WebP (opcional) */
+  packId?: string
+  /** Nome do pacote de figurinhas injetado no EXIF do WebP (opcional) */
+  packName?: string
+  /** Autor/publicador do pacote injetado no EXIF do WebP (opcional) */
+  packPublisher?: string
+  /**
+   * Injeta automaticamente o chunk EXIF do WhatsApp (`sound-sha256` + metadados)
+   * em buffers RIFF WebP antes do upload (padrão: `true`).
+   */
+  injectExif?: boolean
+}
+
+/**
+ * Mensagem de figurinha com áudio (Sound Sticker do WhatsApp, campo Protobuf 134).
+ */
+export interface AudioStickerMessageContent {
+  audioSticker: AudioStickerPayload
+}
+
+/**
  * Mensagem de documento/arquivo genérico (PDF, ZIP, DOCX, etc).
  */
 export interface DocumentMessageContent {
@@ -231,6 +276,7 @@ export type AnyMessageContent =
   | VideoMessageContent
   | AudioMessageContent
   | StickerMessageContent
+  | AudioStickerMessageContent
   | DocumentMessageContent
   | LocationMessageContent
   | ContactMessageContent

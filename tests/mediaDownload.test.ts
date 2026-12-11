@@ -175,4 +175,165 @@ describe('Media Decryption & Download (downloadMediaMessage / downloadContentFro
       'Message does not contain a downloadable media payload'
     )
   })
+
+  it('deve fazer retry com backoff exponencial em erros transitórios de rede e HTTP 5xx/429/408', async () => {
+    const original = Buffer.from('conteudo-historico-resiliente')
+    const encrypted = MediaCrypto.encryptMedia(new Uint8Array(original), 'md-msg-hist')
+
+    let calls = 0
+    const mockFetch = vi.fn(async () => {
+      calls++
+      if (calls === 1) {
+        throw new TypeError('fetch failed: ECONNRESET')
+      }
+      if (calls === 2) {
+        return { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0) } as Response
+      }
+      if (calls === 3) {
+        return { ok: false, status: 429, arrayBuffer: async () => new ArrayBuffer(0) } as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          encrypted.ciphertext.buffer.slice(
+            encrypted.ciphertext.byteOffset,
+            encrypted.ciphertext.byteOffset + encrypted.ciphertext.byteLength
+          ),
+      } as Response
+    }) as unknown as typeof fetch
+
+    const stream = await downloadContentFromMessage(
+      {
+        directPath: '/v/t62.7118-24/hist-retry.enc',
+        mediaKey: encrypted.mediaKey,
+        fileSha256: encrypted.fileSha256,
+        fileEncSha256: encrypted.fileEncSha256,
+      },
+      'md-msg-hist',
+      {
+        fetchImpl: mockFetch,
+        maxRetries: 3,
+        retryDelayMs: 5,
+      }
+    )
+
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    }
+
+    expect(calls).toBe(4)
+    expect(Buffer.concat(chunks).equals(original)).toBe(true)
+  })
+
+  it('deve usar fallback para hosts de media_conn via refreshMediaConn (forceGet=false e depois true) quando mmg.whatsapp.net falha', async () => {
+    const original = Buffer.from('chunk-baixado-via-host-alternativo')
+    const encrypted = MediaCrypto.encryptMedia(new Uint8Array(original), 'md-msg-hist')
+
+    const calledUrls: string[] = []
+    const refreshCalls: boolean[] = []
+
+    const refreshMediaConn = vi.fn(async (forceGet = false) => {
+      refreshCalls.push(forceGet)
+      if (!forceGet) {
+        return {
+          auth: 'auth-1',
+          ttl: 3600,
+          fetchDate: new Date(),
+          hosts: [{ hostname: 'mmg-f1.whatsapp.net' }],
+        }
+      }
+      return {
+        auth: 'auth-2',
+        ttl: 3600,
+        fetchDate: new Date(),
+        hosts: [{ hostname: 'mmg-f2.whatsapp.net' }],
+      }
+    })
+
+    const mockFetch = vi.fn(async (url: string | URL) => {
+      const urlStr = String(url)
+      calledUrls.push(urlStr)
+      if (urlStr.includes('mmg-f2.whatsapp.net')) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () =>
+            encrypted.ciphertext.buffer.slice(
+              encrypted.ciphertext.byteOffset,
+              encrypted.ciphertext.byteOffset + encrypted.ciphertext.byteLength
+            ),
+        } as Response
+      }
+      return { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0) } as Response
+    }) as unknown as typeof fetch
+
+    const stream = await downloadContentFromMessage(
+      {
+        directPath: '/v/t62.7118-24/hist-fallback.enc',
+        mediaKey: encrypted.mediaKey,
+        fileSha256: encrypted.fileSha256,
+        fileEncSha256: encrypted.fileEncSha256,
+      },
+      'md-msg-hist',
+      {
+        fetchImpl: mockFetch,
+        maxRetries: 2,
+        retryDelayMs: 5,
+        refreshMediaConn,
+      }
+    )
+
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    }
+
+    expect(refreshCalls).toEqual([false, true])
+    expect(calledUrls).toContain('https://mmg.whatsapp.net/v/t62.7118-24/hist-fallback.enc')
+    expect(calledUrls).toContain('https://mmg-f1.whatsapp.net/v/t62.7118-24/hist-fallback.enc')
+    expect(calledUrls).toContain('https://mmg-f2.whatsapp.net/v/t62.7118-24/hist-fallback.enc')
+    expect(Buffer.concat(chunks).equals(original)).toBe(true)
+  })
+
+  it('não deve desperdiçar retries nem acionar refreshMediaConn em falhas determinísticas de integridade criptográfica', async () => {
+    const original = Buffer.from('payload-adulterado')
+    const encrypted = MediaCrypto.encryptMedia(new Uint8Array(original), 'md-msg-hist')
+    const tampered = new Uint8Array(encrypted.ciphertext)
+    tampered[0] = tampered[0]! ^ 0xff
+
+    const mockFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () =>
+        tampered.buffer.slice(tampered.byteOffset, tampered.byteOffset + tampered.byteLength),
+    })) as unknown as typeof fetch
+
+    const refreshMediaConn = vi.fn(async () => ({
+      auth: 'auth-unused',
+      ttl: 3600,
+      fetchDate: new Date(),
+      hosts: [{ hostname: 'mmg-alt.whatsapp.net' }],
+    }))
+
+    await expect(
+      downloadContentFromMessage(
+        {
+          directPath: '/v/t62.7118-24/tampered.enc',
+          mediaKey: encrypted.mediaKey,
+        },
+        'md-msg-hist',
+        {
+          fetchImpl: mockFetch,
+          maxRetries: 3,
+          retryDelayMs: 5,
+          refreshMediaConn,
+        }
+      )
+    ).rejects.toThrow('Media HMAC verification failed')
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(refreshMediaConn).not.toHaveBeenCalled()
+  })
 })

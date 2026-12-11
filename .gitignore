@@ -8,3 +8,5 @@ coverage/
 creds/
 auth_info/
 *.tsbuildinfo
+.agents/
+tests/

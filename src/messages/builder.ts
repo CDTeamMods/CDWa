@@ -1,5 +1,6 @@
 import { BinaryProtocol } from '../binary/index.js'
 import { MediaCrypto, type MediaType, type MediaUploadResult } from './media.js'
+import { injectStickerExif, type StickerExifMetadata } from './webpExif.js'
 import type {
   AnyMessageContent,
   LinkPreviewInput,
@@ -256,6 +257,89 @@ export class MessageBuilder {
       }
     }
 
+    // 5b. Mensagem de Figurinha com Áudio (Sound Sticker — Protobuf field 134 + StickerMessage.26)
+    if ('audioSticker' in content) {
+      const payload = content.audioSticker
+      const [rawStickerBuffer, audioBuffer] = await Promise.all([
+        this.resolveMediaBuffer(payload.sticker),
+        this.resolveMediaBuffer(payload.audio),
+      ])
+
+      const width = payload.width ?? 512
+      const height = payload.height ?? 512
+      const emojiList = Array.isArray(payload.emojis)
+        ? payload.emojis.filter((e) => e.length > 0)
+        : typeof payload.emojis === 'string' && payload.emojis.length > 0
+          ? [payload.emojis]
+          : ['🔊']
+      const emojisString = emojiList.join('')
+
+      const encryptedAudio = MediaCrypto.encryptMedia(audioBuffer, 'audio')
+      const soundSha256Base64 = Buffer.from(encryptedAudio.fileSha256).toString('base64')
+
+      let stickerBuffer = rawStickerBuffer
+      if (payload.injectExif !== false) {
+        const exifMeta: StickerExifMetadata = {
+          ...(payload.packId ? { 'sticker-pack-id': payload.packId } : {}),
+          ...(payload.packName ? { 'sticker-pack-name': payload.packName } : {}),
+          ...(payload.packPublisher ? { 'sticker-pack-publisher': payload.packPublisher } : {}),
+          emojis: emojiList,
+          'sound-sha256': soundSha256Base64,
+        }
+        stickerBuffer = injectStickerExif(rawStickerBuffer, exifMeta, { width, height })
+      }
+
+      const encryptedSticker = MediaCrypto.encryptMedia(stickerBuffer, 'sticker')
+      const [uploadedSticker, uploadedAudio] = await Promise.all([
+        uploadIfAvailable(encryptedSticker, 'sticker', options.uploadMedia),
+        uploadIfAvailable(encryptedAudio, 'audio', options.uploadMedia),
+      ])
+      const contextInfo = buildContextInfo(undefined, options.quoted)
+
+      return {
+        stanzaType: 'media',
+        mediaTypeAttr: 'sticker',
+        protoMessage: {
+          audioStickerMessage: {
+            message: {
+              stickerMessage: {
+                ...(uploadedSticker?.url ? { url: uploadedSticker.url } : {}),
+                ...(uploadedSticker?.directPath ? { directPath: uploadedSticker.directPath } : {}),
+                ...(uploadedSticker?.mediaKeyTimestamp
+                  ? { mediaKeyTimestamp: uploadedSticker.mediaKeyTimestamp }
+                  : {}),
+                mimetype: payload.mimetype || 'image/webp',
+                width,
+                height,
+                isAnimated: payload.isAnimated ?? true,
+                fileLength: stickerBuffer.length,
+                fileSha256: encryptedSticker.fileSha256,
+                fileEncSha256: encryptedSticker.fileEncSha256,
+                mediaKey: encryptedSticker.mediaKey,
+                emojis: emojisString,
+                audioMessage: {
+                  ...(uploadedAudio?.url ? { url: uploadedAudio.url } : {}),
+                  ...(uploadedAudio?.directPath ? { directPath: uploadedAudio.directPath } : {}),
+                  ...(uploadedAudio?.mediaKeyTimestamp
+                    ? { mediaKeyTimestamp: uploadedAudio.mediaKeyTimestamp }
+                    : {}),
+                  mimetype: payload.audioMimetype || 'audio/ogg; codecs=opus',
+                  ptt: false,
+                  ...(payload.seconds !== undefined ? { seconds: payload.seconds } : {}),
+                  ...(payload.waveform ? { waveform: payload.waveform } : {}),
+                  fileLength: audioBuffer.length,
+                  fileSha256: encryptedAudio.fileSha256,
+                  fileEncSha256: encryptedAudio.fileEncSha256,
+                  mediaKey: encryptedAudio.mediaKey,
+                },
+                ...(contextInfo ? { contextInfo } : {}),
+              },
+            },
+          },
+        },
+      }
+    }
+
     // 6. Mensagem de Documento
     if ('document' in content) {
       const buffer = await this.resolveMediaBuffer(content.document)
@@ -484,6 +568,63 @@ export class MessageBuilder {
           fileEncSha256: Buffer.from(encrypted.fileEncSha256).toString('base64'),
           mediaKey: Buffer.from(encrypted.mediaKey).toString('base64'),
         }),
+      ]
+    }
+
+    // 5b. Mensagem de Figurinha com Áudio (Sound Sticker)
+    else if ('audioSticker' in content) {
+      messageAttrs.type = 'media'
+      messageAttrs.mediatype = 'sticker'
+      const payload = content.audioSticker
+      const [rawStickerBuffer, audioBuffer] = await Promise.all([
+        this.resolveMediaBuffer(payload.sticker),
+        this.resolveMediaBuffer(payload.audio),
+      ])
+      const encryptedAudio = MediaCrypto.encryptMedia(audioBuffer, 'audio')
+      const stickerBuffer =
+        payload.injectExif !== false
+          ? injectStickerExif(
+              rawStickerBuffer,
+              {
+                ...(payload.packId ? { 'sticker-pack-id': payload.packId } : {}),
+                ...(payload.packName ? { 'sticker-pack-name': payload.packName } : {}),
+                ...(payload.packPublisher ? { 'sticker-pack-publisher': payload.packPublisher } : {}),
+                emojis: Array.isArray(payload.emojis)
+                  ? payload.emojis
+                  : payload.emojis
+                    ? [payload.emojis]
+                    : ['🔊'],
+                'sound-sha256': Buffer.from(encryptedAudio.fileSha256).toString('base64'),
+              },
+              { width: payload.width ?? 512, height: payload.height ?? 512 }
+            )
+          : rawStickerBuffer
+      const encryptedSticker = MediaCrypto.encryptMedia(stickerBuffer, 'sticker')
+
+      payloadContent = [
+        BinaryProtocol.createNode(
+          'audio_sticker',
+          {
+            mimetype: payload.mimetype || 'image/webp',
+            width: payload.width ?? 512,
+            height: payload.height ?? 512,
+            isAnimated: (payload.isAnimated ?? true) ? 'true' : 'false',
+            fileLength: stickerBuffer.length,
+            fileSha256: Buffer.from(encryptedSticker.fileSha256).toString('base64'),
+            fileEncSha256: Buffer.from(encryptedSticker.fileEncSha256).toString('base64'),
+            mediaKey: Buffer.from(encryptedSticker.mediaKey).toString('base64'),
+          },
+          [
+            BinaryProtocol.createNode('audio', {
+              mimetype: payload.audioMimetype || 'audio/ogg; codecs=opus',
+              seconds: payload.seconds,
+              fileLength: audioBuffer.length,
+              fileSha256: Buffer.from(encryptedAudio.fileSha256).toString('base64'),
+              fileEncSha256: Buffer.from(encryptedAudio.fileEncSha256).toString('base64'),
+              mediaKey: Buffer.from(encryptedAudio.mediaKey).toString('base64'),
+            }),
+          ]
+        ),
       ]
     }
 

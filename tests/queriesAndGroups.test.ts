@@ -6,6 +6,9 @@ import makeWASocket, {
   useSecureAuthState,
   BinaryProtocol,
   decodeWAMessage,
+  encodeBigEndian,
+  unpadRandomMax16,
+  type AuthenticationState,
   type BinaryNode,
   type LIDPNPair,
 } from '../src/index.js'
@@ -311,18 +314,65 @@ describe('WhatsAppClient Query & Group Methods', () => {
     expect(auth.creds.me?.lid).toBe('999888777@lid')
   })
 
-  it('deve enviar solicitação HISTORY_SYNC_ON_DEMAND válida em fetchMessageHistory()', async () => {
+  it('deve buscar PreKeyBundle, cifrar como pkmsg e enviar solicitação HISTORY_SYNC_ON_DEMAND válida em fetchMessageHistory()', async () => {
+    const buildPreKeyUserNode = (jid: string, deviceAuth: AuthenticationState): BinaryNode =>
+      BinaryProtocol.createNode('user', { jid }, [
+        BinaryProtocol.createNode(
+          'registration',
+          {},
+          encodeBigEndian(deviceAuth.creds.registrationId, 4)
+        ),
+        BinaryProtocol.createNode('identity', {}, deviceAuth.creds.signedIdentityKey.public),
+        BinaryProtocol.createNode('skey', {}, [
+          BinaryProtocol.createNode(
+            'id',
+            {},
+            encodeBigEndian(deviceAuth.creds.signedPreKey.keyId, 3)
+          ),
+          BinaryProtocol.createNode('value', {}, deviceAuth.creds.signedPreKey.public),
+        ]),
+      ])
+
     const dir = await createTempDir()
     const auth = await useSecureAuthState(dir)
     const sock = makeWASocket({ auth })
     await sock.updateCreds({
       registered: true,
-      me: { id: '5511999999999:5@s.whatsapp.net' },
+      me: {
+        id: '5511999999999:5@s.whatsapp.net',
+        lid: '1010202030:5@lid',
+      },
+    })
+
+    const primaryDir = await createTempDir()
+    const primaryAuth = await useSecureAuthState(primaryDir)
+    const primarySock = makeWASocket({ auth: primaryAuth })
+    await primarySock.updateCreds({
+      registered: true,
+      me: {
+        id: '5511999999999@s.whatsapp.net',
+        lid: '1010202030@lid',
+      },
     })
 
     const sentNodes: BinaryNode[] = []
     vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
       sentNodes.push(node)
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        const keyNode = BinaryProtocol.getChildNode(node, 'key')
+        const requestedUsers = keyNode ? BinaryProtocol.getChildrenNodes(keyNode, 'user') : []
+        const requestedJid = String(requestedUsers[0]?.attrs.jid ?? '')
+        queueMicrotask(() => {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('list', {}, [
+                buildPreKeyUserNode(requestedJid, primaryAuth),
+              ]),
+            ])
+          )
+        })
+      }
     })
 
     const reqId = await sock.fetchMessageHistory(
@@ -336,15 +386,35 @@ describe('WhatsAppClient Query & Group Methods', () => {
     )
 
     expect(reqId).toMatch(/^3EB0/)
-    expect(sentNodes).toHaveLength(1)
-    const peerNode = sentNodes[0]!
-    expect(peerNode.tag).toBe('message')
-    expect(peerNode.attrs.to).toBe('5511999999999@s.whatsapp.net')
-    expect(peerNode.attrs.category).toBe('peer')
+    const preKeyIq = sentNodes.find((n) => n.tag === 'iq' && n.attrs.xmlns === 'encrypt')
+    expect(preKeyIq).toBeDefined()
+    const preKeyUser = BinaryProtocol.getChildNode(
+      BinaryProtocol.getChildNode(preKeyIq!, 'key')!,
+      'user'
+    )
+    expect(preKeyUser?.attrs.jid).toBe('1010202030@lid')
 
-    const plaintextNode = BinaryProtocol.getChildNode(peerNode, 'plaintext')
-    expect(plaintextNode?.content).toBeInstanceOf(Uint8Array)
-    const decoded = decodeWAMessage(plaintextNode!.content as Uint8Array)
+    const messageNodes = sentNodes.filter((n) => n.tag === 'message')
+    expect(messageNodes).toHaveLength(1)
+    const peerNode = messageNodes[0]!
+    expect(peerNode.attrs.id).toBe(reqId)
+    expect(peerNode.attrs.to).toBe('5511999999999@s.whatsapp.net')
+    expect(peerNode.attrs.type).toBe('text')
+    expect(peerNode.attrs.category).toBe('peer')
+    expect(peerNode.attrs.push_priority).toBe('high_force')
+    expect(BinaryProtocol.getChildNode(peerNode, 'plaintext')).toBeUndefined()
+
+    const encNode = BinaryProtocol.getChildNode(peerNode, 'enc')
+    expect(encNode?.attrs.v).toBe('2')
+    expect(encNode?.attrs.type).toBe('pkmsg')
+    expect(encNode?.content).toBeInstanceOf(Uint8Array)
+
+    const decryptedPadded = await primarySock.signalRepository!.decryptPreKeyWhisperMessage(
+      '1010202030:5@lid',
+      encNode!.content as Uint8Array,
+      primaryAuth.creds
+    )
+    const decoded = decodeWAMessage(unpadRandomMax16(decryptedPadded))
     expect(decoded.protocolMessage?.type).toBe(16)
     expect(
       decoded.protocolMessage?.peerDataOperationRequestMessage?.peerDataOperationRequestType
@@ -358,5 +428,147 @@ describe('WhatsAppClient Query & Group Methods', () => {
       onDemandMsgCount: 50,
       oldestMsgTimestampMs: 1733000000000,
     })
+  })
+
+  it('deve reutilizar sessão Signal existente apenas em creds.me.lid (@lid) e enviar <enc v="2" type="msg"> sem buscar PreKeyBundle', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+    await sock.updateCreds({
+      registered: true,
+      me: {
+        id: '5511999999999:5@s.whatsapp.net',
+        lid: '1010202030:5@lid',
+      },
+    })
+
+    const primaryDir = await createTempDir()
+    const primaryAuth = await useSecureAuthState(primaryDir)
+    const primarySock = makeWASocket({ auth: primaryAuth })
+    await primarySock.updateCreds({
+      registered: true,
+      me: {
+        id: '5511999999999@s.whatsapp.net',
+        lid: '1010202030@lid',
+      },
+    })
+
+    // Estabelece sessão Signal apenas no endereço @lid (sem sessão em @s.whatsapp.net)
+    const bootstrap = await sock.signalRepository!.encryptMessage(
+      '1010202030@lid',
+      new Uint8Array([1, 2, 3, 4]),
+      {
+        registrationId: primaryAuth.creds.registrationId,
+        identityKey: primaryAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: primaryAuth.creds.signedPreKey.keyId,
+          public: primaryAuth.creds.signedPreKey.public,
+        },
+      },
+      auth.creds
+    )
+    expect(bootstrap.type).toBe('pkmsg')
+    await primarySock.signalRepository!.decryptPreKeyWhisperMessage(
+      '1010202030:5@lid',
+      bootstrap.ciphertext,
+      primaryAuth.creds
+    )
+
+    expect(
+      await sock.signalRepository!.getSession(
+        sock.signalRepository!.jidToSignalAddress('5511999999999@s.whatsapp.net')
+      )
+    ).toBeNull()
+    expect(
+      await sock.signalRepository!.getSession(
+        sock.signalRepository!.jidToSignalAddress('1010202030@lid')
+      )
+    ).not.toBeNull()
+
+    const fetchPreKeyBundlesSpy = vi.spyOn(sock, 'fetchPreKeyBundles')
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+    })
+
+    const reqId = await sock.fetchMessageHistory(
+      25,
+      {
+        remoteJid: '5511777777777@s.whatsapp.net',
+        id: 'OLD-MSG-LID-1',
+        fromMe: true,
+      },
+      1733000500000
+    )
+
+    expect(reqId).toMatch(/^3EB0/)
+    expect(fetchPreKeyBundlesSpy).not.toHaveBeenCalled()
+    expect(sentNodes).toHaveLength(1)
+
+    const peerNode = sentNodes[0]!
+    expect(peerNode.tag).toBe('message')
+    expect(peerNode.attrs.to).toBe('5511999999999@s.whatsapp.net')
+    expect(peerNode.attrs.category).toBe('peer')
+    expect(BinaryProtocol.getChildNode(peerNode, 'plaintext')).toBeUndefined()
+
+    const encNode = BinaryProtocol.getChildNode(peerNode, 'enc')
+    expect(encNode?.attrs.v).toBe('2')
+    expect(encNode?.attrs.type).toBe('msg')
+    expect(encNode?.content).toBeInstanceOf(Uint8Array)
+
+    const decryptedPadded = await primarySock.signalRepository!.decryptWhisperMessage(
+      '1010202030:5@lid',
+      encNode!.content as Uint8Array
+    )
+    const decoded = decodeWAMessage(unpadRandomMax16(decryptedPadded))
+    expect(decoded.protocolMessage?.type).toBe(16)
+    expect(
+      decoded.protocolMessage?.peerDataOperationRequestMessage?.historySyncOnDemandRequest
+    ).toEqual({
+      chatJid: '5511777777777@s.whatsapp.net',
+      oldestMsgId: 'OLD-MSG-LID-1',
+      oldestMsgFromMe: true,
+      onDemandMsgCount: 25,
+      oldestMsgTimestampMs: 1733000500000,
+    })
+  })
+
+  it('deve lançar erro e não enviar <plaintext> quando não houver PreKeyBundle para o aparelho principal em fetchMessageHistory()', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+    await sock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999:5@s.whatsapp.net' },
+    })
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        queueMicrotask(() => {
+          sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('list', {}),
+            ])
+          )
+        })
+      }
+    })
+
+    await expect(
+      sock.fetchMessageHistory(
+        20,
+        {
+          remoteJid: '5511777777777@s.whatsapp.net',
+          id: 'OLD-MSG-ERR',
+          fromMe: false,
+        },
+        1733000000
+      )
+    ).rejects.toThrow(/PreKeyBundle/i)
+
+    expect(sentNodes.filter((n) => n.tag === 'message')).toHaveLength(0)
   })
 })
