@@ -847,6 +847,8 @@ export interface RetryReceiptKeysBundle {
     public: Uint8Array
     signature: Uint8Array
   }
+  /** ADVSignedDeviceIdentity codificado em Protobuf (opcional, usado em `<device-identity>`) */
+  deviceIdentity?: Uint8Array
 }
 
 /**
@@ -909,21 +911,27 @@ export function buildRetryReceiptNode(
   ]
 
   if (options.keys) {
-    children.push(
-      BinaryProtocol.createNode('keys', {}, [
-        BinaryProtocol.createNode('type', {}, new Uint8Array([DJB_KEY_PREFIX])),
-        BinaryProtocol.createNode('identity', {}, options.keys.identityKey),
-        BinaryProtocol.createNode('key', {}, [
-          BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.preKey.keyId, 3)),
-          BinaryProtocol.createNode('value', {}, options.keys.preKey.public),
-        ]),
-        BinaryProtocol.createNode('skey', {}, [
-          BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.signedPreKey.keyId, 3)),
-          BinaryProtocol.createNode('value', {}, options.keys.signedPreKey.public),
-          BinaryProtocol.createNode('signature', {}, options.keys.signedPreKey.signature),
-        ]),
-      ])
-    )
+    const keyChildren: BinaryNode[] = [
+      BinaryProtocol.createNode('type', {}, new Uint8Array([DJB_KEY_PREFIX])),
+      BinaryProtocol.createNode('identity', {}, options.keys.identityKey),
+      BinaryProtocol.createNode('key', {}, [
+        BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.preKey.keyId, 3)),
+        BinaryProtocol.createNode('value', {}, options.keys.preKey.public),
+      ]),
+      BinaryProtocol.createNode('skey', {}, [
+        BinaryProtocol.createNode('id', {}, encodeBigEndian(options.keys.signedPreKey.keyId, 3)),
+        BinaryProtocol.createNode('value', {}, options.keys.signedPreKey.public),
+        BinaryProtocol.createNode('signature', {}, options.keys.signedPreKey.signature),
+      ]),
+    ]
+
+    if (options.keys.deviceIdentity && options.keys.deviceIdentity.length > 0) {
+      keyChildren.push(
+        BinaryProtocol.createNode('device-identity', {}, options.keys.deviceIdentity)
+      )
+    }
+
+    children.push(BinaryProtocol.createNode('keys', {}, keyChildren))
   }
 
   return BinaryProtocol.createNode('receipt', attrs, children)

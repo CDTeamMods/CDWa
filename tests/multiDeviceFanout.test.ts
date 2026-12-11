@@ -1111,4 +1111,183 @@ describe('Multi-Device Fan-out with <participants> (1:1 & Groups)', () => {
       '22222222222222@lid': ['22222222222222@lid'],
     })
   })
+
+  it('deve usar @lid consistente para SenderKey em grupos, invalidar sender-key-memory seletivamente em <notification type="devices"> e limpar @lid e PN em w:gp2 remove', async () => {
+    const groupId = '120363042000001234@g.us'
+    const aliceWebPn = '5511999999999:7@s.whatsapp.net'
+    const alicePnBase = '5511999999999@s.whatsapp.net'
+    const aliceLidBase = '11111111111111@lid'
+    const aliceLidWeb = '11111111111111:7@lid'
+
+    const bobPn = '5511888888888@s.whatsapp.net'
+    const bobLidBase = '22222222222222@lid'
+    const bobLidDevice2 = '22222222222222:2@lid'
+    const carolLidBase = '33333333333333@lid'
+
+    const aliceWeb = await createDeviceClient(aliceWebPn, true)
+    await aliceWeb.sock.updateCreds({
+      registered: true,
+      me: { id: aliceWebPn, lid: aliceLidBase },
+    })
+    const bobPhone = await createDeviceClient(bobLidBase)
+    const bobTablet = await createDeviceClient(bobLidDevice2)
+    const carolPhone = await createDeviceClient(carolLidBase)
+
+    await aliceWeb.sock.signalRepository!.lidMapping.storeLIDPNMapping(bobLidBase, bobPn)
+
+    const deviceAuthByJid: Record<string, AuthenticationState> = {
+      [bobLidBase]: bobPhone.auth,
+      [bobLidDevice2]: bobTablet.auth,
+      [carolLidBase]: carolPhone.auth,
+    }
+
+    let bobDevices = [0]
+    const sentMessages: BinaryNode[] = []
+
+    vi.spyOn(aliceWeb.sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      if (node.tag === 'iq' && node.attrs.xmlns === 'w:g2') {
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('group', { id: groupId, subject: 'Grupo SK LID' }, [
+                BinaryProtocol.createNode('participant', { jid: alicePnBase, lid: aliceLidBase }),
+                BinaryProtocol.createNode('participant', { jid: bobPn, lid: bobLidBase }),
+                BinaryProtocol.createNode('participant', { jid: carolLidBase, lid: carolLidBase }),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'iq' && node.attrs.xmlns === 'usync') {
+        const listNode = BinaryProtocol.getChildNode(
+          BinaryProtocol.getChildNode(node, 'usync')!,
+          'list'
+        )!
+        const requestedUsers = BinaryProtocol.getChildrenNodes(listNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode('usync', { mode: 'query', last: 'true' }, [
+                BinaryProtocol.createNode(
+                  'list',
+                  {},
+                  requestedUsers.map((uJid) => {
+                    const devs = uJid === bobLidBase ? bobDevices : uJid === aliceLidBase ? [7] : [0]
+                    return BinaryProtocol.createNode('user', { jid: uJid }, [
+                      BinaryProtocol.createNode('devices', {}, [
+                        BinaryProtocol.createNode(
+                          'device-list',
+                          {},
+                          devs.map((id) => BinaryProtocol.createNode('device', { id: String(id) }))
+                        ),
+                      ]),
+                    ])
+                  })
+                ),
+              ]),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'iq' && node.attrs.xmlns === 'encrypt') {
+        const keyNode = BinaryProtocol.getChildNode(node, 'key')!
+        const requested = BinaryProtocol.getChildrenNodes(keyNode, 'user').map((u) =>
+          String(u.attrs.jid)
+        )
+        queueMicrotask(() => {
+          aliceWeb.sock.socket.emit(
+            'node',
+            BinaryProtocol.createNode('iq', { id: String(node.attrs.id), type: 'result' }, [
+              BinaryProtocol.createNode(
+                'list',
+                {},
+                requested
+                  .filter((jid) => Boolean(deviceAuthByJid[jid]))
+                  .map((jid) => buildPreKeyUserNode(jid, deviceAuthByJid[jid]!))
+              ),
+            ])
+          )
+        })
+        return
+      }
+
+      if (node.tag === 'message') {
+        sentMessages.push(node)
+      }
+    })
+
+    // 1. Primeira mensagem: cria SenderKey sob `11111111111111:7@lid` e distribui para Bob:0 e Carol:0
+    await aliceWeb.sock.sendMessage(groupId, 'Msg 1')
+    const lidAddr = aliceWeb.sock.signalRepository!.jidToSignalAddress(aliceLidWeb)
+    const pnAddr = aliceWeb.sock.signalRepository!.jidToSignalAddress(aliceWebPn)
+    const skRecords = await aliceWeb.auth.keys.get('sender-key', [`${groupId}::${lidAddr}`])
+    expect(skRecords[`${groupId}::${lidAddr}`]).toBeDefined()
+
+    const toNodes1 = BinaryProtocol.getChildrenNodes(
+      BinaryProtocol.getChildNode(sentMessages[0]!, 'participants')!,
+      'to'
+    )
+    expect(toNodes1.map((t) => t.attrs.jid)).toEqual([bobLidBase, carolLidBase])
+
+    // 2. Notificação `devices` para Bob (informado via PN) -> deve limpar apenas Bob de sender-key-memory, mantendo Carol
+    bobDevices = [0, 2]
+    aliceWeb.sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode('notification', {
+        id: 'NOTIF-DEV-BOB',
+        from: bobPn,
+        type: 'devices',
+      })
+    )
+    await new Promise((r) => setTimeout(r, 30))
+
+    const memAfterDevices = await aliceWeb.auth.keys.get<Record<string, boolean>>(
+      'sender-key-memory',
+      [groupId]
+    )
+    expect(memAfterDevices[groupId]).toEqual({ [carolLidBase]: true })
+
+    // 3. Segunda mensagem: deve reenviar SKDM para Bob:0 e Bob:2, sem reenviar para Carol:0
+    await aliceWeb.sock.sendMessage(groupId, 'Msg 2')
+    const toNodes2 = BinaryProtocol.getChildrenNodes(
+      BinaryProtocol.getChildNode(sentMessages[1]!, 'participants')!,
+      'to'
+    )
+    expect(toNodes2.map((t) => t.attrs.jid)).toEqual([bobLidBase, bobLidDevice2])
+
+    // 4. Evento `w:gp2` action="remove": deve invalidar sender-key tanto para @lid quanto para PN e limpar sender-key-memory
+    await aliceWeb.auth.keys.set({
+      'sender-key': { [`${groupId}::${pnAddr}`]: { dummy: true } },
+    })
+    aliceWeb.sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'notification',
+        { id: 'NOTIF-GP2-RM', from: groupId, type: 'w:gp2', participant: alicePnBase },
+        [
+          BinaryProtocol.createNode('remove', {}, [
+            BinaryProtocol.createNode('participant', { jid: bobPn }),
+          ]),
+        ]
+      )
+    )
+    await new Promise((r) => setTimeout(r, 30))
+
+    const afterRemoveSk = await aliceWeb.auth.keys.get('sender-key', [
+      `${groupId}::${lidAddr}`,
+      `${groupId}::${pnAddr}`,
+    ])
+    const afterRemoveMem = await aliceWeb.auth.keys.get('sender-key-memory', [groupId])
+    expect(afterRemoveSk[`${groupId}::${lidAddr}`]).toBeUndefined()
+    expect(afterRemoveSk[`${groupId}::${pnAddr}`]).toBeUndefined()
+    expect(afterRemoveMem[groupId]).toBeUndefined()
+  })
 })

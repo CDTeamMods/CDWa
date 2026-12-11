@@ -229,12 +229,72 @@ export class SignalEngine {
   }
 
   /**
+   * Resolve endereços Signal alternativos (`PN <-> LID`) preservando o identificador de dispositivo.
+   */
+  private async resolveAlternateSignalAddresses(addressOrJid: string): Promise<string[]> {
+    if (!addressOrJid || typeof addressOrJid !== 'string') {
+      return []
+    }
+
+    let user = ''
+    let isLid = false
+    let safeDevice = 0
+
+    if (addressOrJid.includes('@')) {
+      const [userPart = '', serverPart = ''] = addressOrJid.split('@')
+      const [rawUser = '', deviceStr] = userPart.split(':')
+      const parsedDevice = deviceStr ? Number.parseInt(deviceStr, 10) : 0
+      safeDevice = Number.isNaN(parsedDevice) ? 0 : parsedDevice
+      user = rawUser
+      isLid = serverPart.toLowerCase() === 'lid'
+    } else {
+      const dotIdx = addressOrJid.lastIndexOf('.')
+      const basePart = dotIdx >= 0 ? addressOrJid.slice(0, dotIdx) : addressOrJid
+      const devicePart = dotIdx >= 0 ? addressOrJid.slice(dotIdx + 1) : ''
+      const parsedDevice = devicePart ? Number.parseInt(devicePart, 10) : 0
+      safeDevice = Number.isNaN(parsedDevice) ? 0 : parsedDevice
+      isLid = basePart.endsWith('_1')
+      user = isLid ? basePart.slice(0, -2) : basePart
+    }
+
+    if (!user) {
+      return []
+    }
+
+    const primary = isLid ? `${user}_1.${safeDevice}` : `${user}.${safeDevice}`
+    const alternates: string[] = []
+
+    const mappedJid = isLid
+      ? await this.lidMapping.getPNForLID(`${user}:${safeDevice}@lid`)
+      : await this.lidMapping.getLIDForPN(`${user}:${safeDevice}@s.whatsapp.net`)
+
+    if (mappedJid) {
+      const mappedAddr = jidToSignalAddress(mappedJid)
+      if (mappedAddr && mappedAddr !== primary && !alternates.includes(mappedAddr)) {
+        alternates.push(mappedAddr)
+      }
+    }
+
+    return alternates
+  }
+
+  /**
    * Descriptografa uma mensagem Signal Double Ratchet (`<enc type="msg">`) de uma sessão existente
    * e persiste o estado rotacionado no `SignalKeyStore`.
    */
   async decryptWhisperMessage(addressOrJid: string, ciphertext: Uint8Array): Promise<Uint8Array> {
     const address = addressOrJid.includes('@') ? jidToSignalAddress(addressOrJid) : addressOrJid
-    const session = await this.getSession(address)
+    let session = await this.getSession(address)
+    if (!session) {
+      const alternates = await this.resolveAlternateSignalAddresses(addressOrJid)
+      for (const altAddr of alternates) {
+        const altSession = await this.getSession(altAddr)
+        if (altSession) {
+          session = altSession
+          break
+        }
+      }
+    }
     if (!session) {
       throw new Error(`No matching sessions for ${address}`)
     }
@@ -264,7 +324,17 @@ export class SignalEngine {
     // 0. Reutiliza sessão existente quando a `remoteBaseKey` é a mesma (no Signal Protocol,
     // enquanto não respondemos ao remetente, todas as mensagens consecutivas chegam como `pkmsg`
     // reutilizando a mesma `baseKey` e o mesmo `preKeyId`, que já foi consumido na 1ª mensagem).
-    const existing = await this.getSession(address)
+    let existing = await this.getSession(address)
+    if (!existing) {
+      const alternates = await this.resolveAlternateSignalAddresses(addressOrJid)
+      for (const altAddr of alternates) {
+        const altSession = await this.getSession(altAddr)
+        if (altSession) {
+          existing = altSession
+          break
+        }
+      }
+    }
     if (existing) {
       if (existing.remoteBaseKey && arePublicKeysEqual(existing.remoteBaseKey, decoded.baseKey)) {
         const plaintext = ratchetDecrypt(existing, decoded.message)

@@ -42,6 +42,7 @@ import {
   type MessagesUpsertEvent,
   type SendMessageResult,
   type WAHistorySyncNotification,
+  type WAMessageContent,
   type WAMessageKey,
 } from '../messages/index.js'
 import {
@@ -64,6 +65,20 @@ import {
   type PresenceUpdateEvent,
   type RetryReceiptKeysBundle,
 } from './events.js'
+import {
+  ALL_WA_PATCH_NAMES,
+  createAppStateSyncQueryNode,
+  decodeSyncdMutations,
+  decodeSyncdPatch,
+  decodeSyncdSnapshot,
+  decryptSyncdMutation,
+  parseAppStateSyncResponse,
+  processSyncdMutationsToEvents,
+  type AppStateSyncKeyRecord,
+  type AppStateSyncVersionState,
+  type SyncdMutationResult,
+  type WAPatchName,
+} from './appState.js'
 import {
   createGroupFetchAllParticipatingQueryNode,
   createGroupLeaveQueryNode,
@@ -356,10 +371,12 @@ export class WhatsAppClient extends EventEmitter {
   private preKeyUploadChain: Promise<void> = Promise.resolve()
   private incomingMessageChain: Promise<void> = Promise.resolve()
   private historySyncChain: Promise<void> = Promise.resolve()
+  private appStateSyncChain: Promise<void> = Promise.resolve()
   private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
   private msgRetryCounterMap: Map<string, { count: number; expiresAt: number }> = new Map()
   private userDevicesCache: Map<string, { devices: string[]; expiresAt: number }> = new Map()
   private groupMetadataCache: Map<string, { metadata: GroupMetadata; expiresAt: number }> = new Map()
+  private knownSenderKeyMemoryGroups: Set<string> = new Set()
   private qrTimer: NodeJS.Timeout | null = null
 
   /**
@@ -431,6 +448,7 @@ export class WhatsAppClient extends EventEmitter {
     this.msgRetryCounterMap.clear()
     this.userDevicesCache.clear()
     this.groupMetadataCache.clear()
+    this.knownSenderKeyMemoryGroups.clear()
     this.socket.setAuthState(auth)
   }
 
@@ -814,6 +832,11 @@ export class WhatsAppClient extends EventEmitter {
       if (filtered.length > 0) {
         this.emit('messages.update', filtered)
       }
+      if (node.attrs.type === 'retry') {
+        void this.handleIncomingRetryReceipt(node).catch((err) => {
+          this.emit('error', err instanceof Error ? err : new Error(String(err)))
+        })
+      }
       return
     }
 
@@ -830,9 +853,11 @@ export class WhatsAppClient extends EventEmitter {
       return
     }
 
-    // Trata mensagens recebidas (envia <ack> imediato + serializa decriptação E2EE Signal + <receipt> de entrega)
+    // Trata mensagens recebidas (envia <ack> imediato exceto para category="peer", que adia <ack> até conclusão)
     if (node.tag === 'message') {
-      this.sendMessageAck(node)
+      if (node.attrs.category !== 'peer') {
+        this.sendMessageAck(node)
+      }
       this.incomingMessageChain = this.incomingMessageChain
         .then(() => this.handleIncomingMessage(node))
         .catch(() => {
@@ -991,6 +1016,9 @@ export class WhatsAppClient extends EventEmitter {
           public: creds.signedPreKey.public,
           signature: creds.signedPreKey.signature,
         },
+        ...(creds.account
+          ? { deviceIdentity: encodeSignedDeviceIdentity(creds.account, true) }
+          : {}),
       }
     }
 
@@ -1047,6 +1075,279 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Processa uma stanza `<receipt type="retry">` recebida de um destinatário, recuperando a
+   * mensagem original via `config.getMessage`, renovando a sessão Signal quando `<keys>` está
+   * presente e reenviando a mensagem cifrada para o dispositivo solicitante.
+   *
+   * @internal
+   */
+  private async handleIncomingRetryReceipt(node: BinaryNode): Promise<void> {
+    if (!this.signal) {
+      return
+    }
+
+    const rawId = node.attrs.id
+    const msgId =
+      typeof rawId === 'string' && rawId.length > 0
+        ? rawId
+        : typeof rawId === 'number' && Number.isFinite(rawId)
+          ? String(rawId)
+          : undefined
+    const from =
+      typeof node.attrs.from === 'string' && node.attrs.from.length > 0 ? node.attrs.from : undefined
+    const participant =
+      typeof node.attrs.participant === 'string' && node.attrs.participant.length > 0
+        ? node.attrs.participant
+        : undefined
+    const recipient =
+      typeof node.attrs.recipient === 'string' && node.attrs.recipient.length > 0
+        ? node.attrs.recipient
+        : undefined
+
+    if (!msgId || !from || from.endsWith('@newsletter')) {
+      return
+    }
+    if (this.config.shouldIgnoreJid?.(from)) {
+      return
+    }
+
+    const retryNode = BinaryProtocol.getChildNode(node, 'retry')
+    const rawRetryCount = Number(retryNode?.attrs.count ?? 1)
+    const retryCount = Number.isFinite(rawRetryCount) && rawRetryCount > 0 ? rawRetryCount : 1
+    const maxRetries = Math.max(0, this.config.maxMsgRetryCount ?? DEFAULT_MAX_MSG_RETRY_COUNT)
+    if (retryCount > maxRetries) {
+      return
+    }
+
+    if (!this.config.getMessage) {
+      return
+    }
+
+    const isGroup = from.endsWith('@g.us')
+    const meId = this.auth?.creds.me?.id
+    const meLid = this.auth?.creds.me?.lid
+    const normalizedMe = meId ? normalizeUserJid(meId) : ''
+    const normalizedMeLid = meLid ? (this.normalizeLidUserJid(meLid) ?? normalizeUserJid(meLid)) : ''
+    const fromUser = normalizeUserJid(from)
+    const isOwnUser = Boolean(
+      (normalizedMe && fromUser === normalizedMe) || (normalizedMeLid && fromUser === normalizedMeLid)
+    )
+    const remoteJid = !isGroup && isOwnUser && recipient ? recipient : from
+
+    const key: WAMessageKey = {
+      remoteJid,
+      id: msgId,
+      fromMe: true,
+      ...(participant ? { participant } : {}),
+    }
+
+    const originalMessage = await this.config.getMessage(key)
+    if (!originalMessage) {
+      return
+    }
+
+    const keysNode = BinaryProtocol.getChildNode(node, 'keys')
+    const regNode =
+      BinaryProtocol.getChildNode(node, 'registration') ??
+      (keysNode ? BinaryProtocol.getChildNode(keysNode, 'registration') : undefined)
+    const retryBundle = keysNode
+      ? (this.parsePreKeyBundleNodes(keysNode, regNode) ?? undefined)
+      : undefined
+
+    const targetDeviceJid = isGroup
+      ? normalizeDeviceJid(participant || from)
+      : normalizeDeviceJid(from)
+
+    // Se `<keys>` estiver presente, remove a sessão antiga (e seu equivalente PN/LID)
+    // para forçar novo handshake X3DH (`pkmsg`) com as chaves recebidas.
+    if (keysNode) {
+      const toDelete = [targetDeviceJid]
+      const baseUser = normalizeUserJid(targetDeviceJid)
+      if (baseUser.endsWith('@s.whatsapp.net')) {
+        const lid = await this.signal.lidMapping.getLIDForPN(targetDeviceJid)
+        if (lid) {
+          toDelete.push(normalizeDeviceJid(lid))
+        }
+      } else if (baseUser.endsWith('@lid')) {
+        const pn = await this.signal.lidMapping.getPNForLID(targetDeviceJid)
+        if (pn) {
+          toDelete.push(normalizeDeviceJid(pn))
+        }
+      }
+      await this.signal.deleteSession(toDelete)
+    }
+
+    const { stanzaType, mediaTypeAttr } = this.inferMessageStanzaAttrs(originalMessage)
+    const preloadedBundles = retryBundle ? { [targetDeviceJid]: retryBundle } : {}
+    const messageChildren: BinaryNode[] = []
+    let shouldIncludeDeviceIdentity = false
+    const messageTimestamp = Math.floor(Date.now() / 1000)
+
+    if (isGroup) {
+      const senderJid = this.getOwnGroupSenderJid()
+      const { distributionBytes } = await this.getOrCreateGroupSenderKey(from, senderJid)
+
+      const skdmPayload = padRandomMax16(
+        encodeWAMessage({
+          senderKeyDistributionMessage: {
+            groupId: from,
+            axolotlSenderKeyDistributionMessage: distributionBytes,
+          },
+        })
+      )
+
+      const { toNodes, hasPkmsg } = await this.encryptForDevices(
+        [{ jid: targetDeviceJid, payload: skdmPayload }],
+        preloadedBundles
+      )
+
+      if (hasPkmsg) {
+        shouldIncludeDeviceIdentity = true
+      }
+      if (toNodes.length > 0) {
+        messageChildren.push(BinaryProtocol.createNode('participants', {}, toNodes))
+      }
+
+      const paddedPlaintext = padRandomMax16(encodeWAMessage(originalMessage))
+      const skmsgCiphertext = await this.signal.encryptSenderKeyMessage(
+        from,
+        senderJid,
+        paddedPlaintext
+      )
+
+      messageChildren.push(
+        BinaryProtocol.createNode(
+          'enc',
+          {
+            v: '2',
+            type: 'skmsg',
+            ...(mediaTypeAttr ? { mediatype: mediaTypeAttr } : {}),
+          },
+          skmsgCiphertext
+        )
+      )
+
+      if (shouldIncludeDeviceIdentity && this.auth?.creds.account) {
+        const encodedIdentity = encodeSignedDeviceIdentity(this.auth.creds.account, true)
+        if (encodedIdentity.length > 0) {
+          messageChildren.push(BinaryProtocol.createNode('device-identity', {}, encodedIdentity))
+        }
+      }
+
+      this.socket.sendNode(
+        BinaryProtocol.createNode(
+          'message',
+          {
+            id: msgId,
+            to: from,
+            type: stanzaType,
+            t: String(messageTimestamp),
+          },
+          messageChildren
+        )
+      )
+      return
+    }
+
+    const isSelfOtherDevice = Boolean(isOwnUser && recipient)
+    const payloadProto: WAMessageContent = isSelfOtherDevice
+      ? {
+          deviceSentMessage: {
+            destinationJid: recipient,
+            message: originalMessage,
+          },
+        }
+      : originalMessage
+
+    const paddedPlaintext = padRandomMax16(encodeWAMessage(payloadProto))
+    const { toNodes, hasPkmsg } = await this.encryptForDevices(
+      [{ jid: targetDeviceJid, payload: paddedPlaintext, mediatype: mediaTypeAttr }],
+      preloadedBundles
+    )
+    if (toNodes.length === 0) {
+      return
+    }
+
+    messageChildren.push(BinaryProtocol.createNode('participants', {}, toNodes))
+    if (hasPkmsg && this.auth?.creds.account) {
+      const encodedIdentity = encodeSignedDeviceIdentity(this.auth.creds.account, true)
+      if (encodedIdentity.length > 0) {
+        messageChildren.push(BinaryProtocol.createNode('device-identity', {}, encodedIdentity))
+      }
+    }
+
+    this.socket.sendNode(
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: msgId,
+          to: remoteJid,
+          type: stanzaType,
+          t: String(messageTimestamp),
+        },
+        messageChildren
+      )
+    )
+  }
+
+  /**
+   * Infere `type` e `mediatype` da stanza `<message>` a partir de um `WAMessageContent`.
+   *
+   * @internal
+   */
+  private inferMessageStanzaAttrs(content: WAMessageContent): {
+    stanzaType: 'text' | 'media' | 'reaction'
+    mediaTypeAttr?: string
+  } {
+    if (content.reactionMessage) return { stanzaType: 'reaction' }
+    if (content.imageMessage) return { stanzaType: 'media', mediaTypeAttr: 'image' }
+    if (content.videoMessage) {
+      return {
+        stanzaType: 'media',
+        mediaTypeAttr: content.videoMessage.gifPlayback ? 'gif' : 'video',
+      }
+    }
+    if (content.ptvMessage) return { stanzaType: 'media', mediaTypeAttr: 'video' }
+    if (content.audioMessage) {
+      return {
+        stanzaType: 'media',
+        mediaTypeAttr: content.audioMessage.ptt ? 'ptt' : 'audio',
+      }
+    }
+    if (content.stickerMessage || content.audioStickerMessage) {
+      return { stanzaType: 'media', mediaTypeAttr: 'sticker' }
+    }
+    if (content.documentMessage) return { stanzaType: 'media', mediaTypeAttr: 'document' }
+    return { stanzaType: 'text' }
+  }
+
+  /**
+   * Recupera ou cria a SenderKey de grupo e retorna a `SenderKeyDistributionMessage` serializada.
+   *
+   * @internal
+   */
+  private async getOrCreateGroupSenderKey(
+    groupId: string,
+    senderJid: string
+  ): Promise<{ distributionBytes: Uint8Array; isNew: boolean }> {
+    const existing = await this.signal!.getGroupSenderKey(groupId, senderJid)
+    if (!existing) {
+      const created = await this.signal!.createSenderKeyDistribution(groupId, senderJid)
+      return { distributionBytes: created.distributionMessage, isNew: true }
+    }
+
+    return {
+      distributionBytes: encodeSenderKeyDistributionMessage({
+        id: existing.keyId,
+        iteration: existing.iteration,
+        chainKey: existing.chainKey,
+        signingKey: existing.signingPublicKey,
+      }),
+      isNew: false,
+    }
+  }
+
+  /**
    * Processa stanzas `<notification>` emitindo eventos de grupos, contatos, conversas e exclusões.
    *
    * @internal
@@ -1055,20 +1356,101 @@ export class WhatsAppClient extends EventEmitter {
     try {
       const notifType = String(node.attrs.type ?? '')
 
+      if (notifType === 'encrypt') {
+        if (!this.auth) {
+          return
+        }
+        const countNode = BinaryProtocol.getChildNode(node, 'count')
+        const rawValue = countNode?.attrs.value
+        const count =
+          rawValue !== undefined ? Number.parseInt(String(rawValue), 10) : Number.NaN
+        if (Number.isFinite(count)) {
+          if (count < 10) {
+            await this.uploadPreKeys(30)
+          }
+        } else {
+          await this.uploadPreKeysToServerIfRequired()
+        }
+        return
+      }
+
+      if (notifType === 'server_sync') {
+        const collectionNodes = Array.isArray(node.content)
+          ? node.content.filter((child): child is BinaryNode => child.tag === 'collection')
+          : []
+        const validPatchNames = new Set<string>(ALL_WA_PATCH_NAMES)
+        const requestedCollections = collectionNodes
+          .map((col) => String(col.attrs.name ?? ''))
+          .filter((name): name is WAPatchName => validPatchNames.has(name))
+        const targetCollections: readonly WAPatchName[] =
+          requestedCollections.length > 0 ? requestedCollections : ALL_WA_PATCH_NAMES
+        try {
+          await this.resyncAppState(targetCollections)
+        } catch (err) {
+          this.emit('error', err instanceof Error ? err : new Error(String(err)))
+        }
+        return
+      }
+
       if (notifType === 'devices') {
         const candidates = [node.attrs.from, node.attrs.participant, node.attrs.lid].filter(
           (v): v is string => typeof v === 'string' && v.length > 0
         )
+        const affectedUsers = new Set<string>()
         for (const raw of candidates) {
           const base = normalizeUserJid(raw)
+          affectedUsers.add(base)
           this.userDevicesCache.delete(base)
           if (this.signal) {
             if (base.endsWith('@s.whatsapp.net')) {
               const lid = await this.signal.lidMapping.getLIDForPN(base)
-              if (lid) this.userDevicesCache.delete(normalizeUserJid(lid))
+              if (lid) {
+                const normalizedLid = normalizeUserJid(lid)
+                affectedUsers.add(normalizedLid)
+                this.userDevicesCache.delete(normalizedLid)
+              }
             } else if (base.endsWith('@lid')) {
               const pn = await this.signal.lidMapping.getPNForLID(base)
-              if (pn) this.userDevicesCache.delete(normalizeUserJid(pn))
+              if (pn) {
+                const normalizedPn = normalizeUserJid(pn)
+                affectedUsers.add(normalizedPn)
+                this.userDevicesCache.delete(normalizedPn)
+              }
+            }
+          }
+        }
+        if (this.auth && affectedUsers.size > 0) {
+          const knownGroups = new Set<string>([
+            ...this.knownSenderKeyMemoryGroups,
+            ...this.groupMetadataCache.keys(),
+          ])
+          if (knownGroups.size > 0) {
+            const groupIds = Array.from(knownGroups)
+            const memRecords = await this.auth.keys.get<Record<string, boolean>>(
+              'sender-key-memory',
+              groupIds
+            )
+            const updates: Record<string, Record<string, boolean>> = {}
+            for (const groupId of groupIds) {
+              const existing = memRecords[groupId]
+              if (!existing || typeof existing !== 'object') {
+                continue
+              }
+              let changed = false
+              const updated: Record<string, boolean> = {}
+              for (const [devJid, sent] of Object.entries(existing)) {
+                if (affectedUsers.has(normalizeUserJid(devJid))) {
+                  changed = true
+                } else {
+                  updated[devJid] = sent
+                }
+              }
+              if (changed) {
+                updates[groupId] = updated
+              }
+            }
+            if (Object.keys(updates).length > 0) {
+              await this.auth.keys.set({ 'sender-key-memory': updates })
             }
           }
         }
@@ -1098,10 +1480,25 @@ export class WhatsAppClient extends EventEmitter {
         for (const pEvent of parsed.participantsUpdates) {
           this.groupMetadataCache.delete(pEvent.id)
           if (pEvent.action === 'remove' && this.auth && this.signal) {
-            const senderJid = this.auth.creds.me?.id ?? 'self@s.whatsapp.net'
-            const senderAddr = this.signal.jidToSignalAddress(senderJid)
+            const candidateJids = new Set<string>([this.getOwnGroupSenderJid()])
+            const meId = this.auth.creds.me?.id
+            const meLid = this.auth.creds.me?.lid
+            if (meId) {
+              candidateJids.add(meId)
+              candidateJids.add(normalizeUserJid(meId))
+            }
+            if (meLid) {
+              candidateJids.add(meLid)
+              candidateJids.add(this.normalizeLidUserJid(meLid) ?? normalizeUserJid(meLid))
+            }
+            const senderKeyUpdates: Record<string, null> = {}
+            for (const candidate of candidateJids) {
+              const senderAddr = this.signal.jidToSignalAddress(candidate)
+              senderKeyUpdates[`${pEvent.id}::${senderAddr}`] = null
+            }
+            this.knownSenderKeyMemoryGroups.delete(pEvent.id)
             await this.auth.keys.set({
-              'sender-key': { [`${pEvent.id}::${senderAddr}`]: null },
+              'sender-key': senderKeyUpdates,
               'sender-key-memory': { [pEvent.id]: null },
             })
           }
@@ -1305,6 +1702,190 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Sincroniza coleções de App State (`w:sync:app:state` / Syncd) de forma serializada,
+   * baixando snapshots/patches (incluindo `externalMutations` via CDN `md-app-state`),
+   * descriptografando mutações com as `app-state-sync-key` armazenadas e emitindo eventos
+   * (`contacts.upsert`, `contacts.update`, `chats.update`, `chats.delete`, `lid-mapping.update`).
+   *
+   * @param collections - Coleções a sincronizar (padrão: `ALL_WA_PATCH_NAMES`).
+   */
+  public async resyncAppState(
+    collections: readonly WAPatchName[] = ALL_WA_PATCH_NAMES
+  ): Promise<void> {
+    const execute = async (): Promise<void> => {
+      if (!this.auth) {
+        throw new Error('Not authenticated: auth state is required for resyncAppState')
+      }
+
+      const targetCollections = Array.from(new Set(collections))
+      if (targetCollections.length === 0) {
+        return
+      }
+
+      const versionMap = await this.auth.keys.get<AppStateSyncVersionState>(
+        'app-state-sync-version',
+        targetCollections
+      )
+      const currentVersions: Record<string, AppStateSyncVersionState> = { ...versionMap }
+      const keyCache = new Map<string, AppStateSyncKeyRecord>()
+
+      const getKey = async (keyIdBase64: string): Promise<AppStateSyncKeyRecord | undefined> => {
+        const cached = keyCache.get(keyIdBase64)
+        if (cached) return cached
+        if (!this.auth) return undefined
+        const loaded = await this.auth.keys.get<AppStateSyncKeyRecord>('app-state-sync-key', [
+          keyIdBase64,
+        ])
+        const record = loaded[keyIdBase64]
+        if (record) {
+          keyCache.set(keyIdBase64, record)
+        }
+        return record
+      }
+
+      const downloadAppStateBlob = async (
+        media: Parameters<typeof downloadContentFromMessage>[0]
+      ): Promise<Uint8Array> => {
+        const stream = await downloadContentFromMessage(media, 'md-app-state', {
+          maxRetries: 3,
+          retryDelayMs: 500,
+          refreshMediaConn: async (forceGet = false) => this.refreshMediaConn(forceGet),
+        })
+        const chunks: Buffer[] = []
+        for await (const chunk of stream) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        }
+        return new Uint8Array(Buffer.concat(chunks))
+      }
+
+      let pendingCollections: WAPatchName[] = [...targetCollections]
+
+      while (pendingCollections.length > 0) {
+        const queryNode = createAppStateSyncQueryNode(
+          pendingCollections.map((name) => {
+            const ver = currentVersions[name]?.version ?? 0
+            return {
+              name,
+              version: ver,
+              returnSnapshot: ver === 0,
+            }
+          })
+        )
+
+        const response = await this.socket.query(queryNode)
+        const parsedCollections = parseAppStateSyncResponse(response)
+        if (parsedCollections.length === 0) {
+          break
+        }
+
+        const nextPending: WAPatchName[] = []
+        const versionUpdates: Record<string, AppStateSyncVersionState> = {}
+        const allMutations: SyncdMutationResult[] = []
+
+        for (const col of parsedCollections) {
+          let latestVersion = col.version
+
+          let snapshotBytes = col.snapshotBytes
+          if (!snapshotBytes && col.snapshotExternalBlob) {
+            snapshotBytes = await downloadAppStateBlob(col.snapshotExternalBlob)
+          }
+
+          if (snapshotBytes && snapshotBytes.length > 0) {
+            const snapshot = decodeSyncdSnapshot(snapshotBytes)
+            if (snapshot.version?.version !== undefined && snapshot.version.version > latestVersion) {
+              latestVersion = snapshot.version.version
+            }
+            for (const record of snapshot.records) {
+              const decrypted = await decryptSyncdMutation({ operation: 'set', record }, getKey)
+              if (decrypted) {
+                allMutations.push(decrypted)
+              }
+            }
+          }
+
+          for (const patchBytes of col.patches) {
+            const patch = decodeSyncdPatch(patchBytes)
+            if (patch.version?.version !== undefined && patch.version.version > latestVersion) {
+              latestVersion = patch.version.version
+            }
+            const mutations = [...patch.mutations]
+            if (patch.externalMutations) {
+              const extBytes = await downloadAppStateBlob(patch.externalMutations)
+              const extDecoded = decodeSyncdMutations(extBytes)
+              mutations.push(...extDecoded.mutations)
+            }
+            for (const mut of mutations) {
+              const decrypted = await decryptSyncdMutation(mut, getKey)
+              if (decrypted) {
+                allMutations.push(decrypted)
+              }
+            }
+          }
+
+          const nextVersionState: AppStateSyncVersionState = { version: latestVersion }
+          currentVersions[col.name] = nextVersionState
+          versionUpdates[col.name] = nextVersionState
+
+          if (col.hasMorePatches) {
+            nextPending.push(col.name)
+          }
+        }
+
+        if (Object.keys(versionUpdates).length > 0) {
+          await this.auth.keys.set({ 'app-state-sync-version': versionUpdates })
+        }
+
+        if (allMutations.length > 0) {
+          const dispatched = processSyncdMutationsToEvents(allMutations)
+
+          if (dispatched.lidMappings.length > 0) {
+            if (this.signal) {
+              const stored = await this.signal.storeLIDPNMappings(dispatched.lidMappings)
+              for (const mapping of stored) {
+                this.emit('lid-mapping.update', mapping)
+              }
+            } else {
+              for (const mapping of dispatched.lidMappings) {
+                this.emit('lid-mapping.update', mapping)
+              }
+            }
+          }
+
+          if (dispatched.contactsUpsert.length > 0) {
+            this.emit('contacts.upsert', dispatched.contactsUpsert)
+          }
+          if (dispatched.contactsUpdate.length > 0) {
+            this.emit('contacts.update', dispatched.contactsUpdate)
+          }
+          if (dispatched.chatsUpdate.length > 0) {
+            this.emit('chats.update', dispatched.chatsUpdate)
+          }
+          if (dispatched.chatsDelete.length > 0) {
+            this.emit('chats.delete', dispatched.chatsDelete)
+          }
+          if (dispatched.newMeName && this.auth.creds.me) {
+            await this.updateCreds({
+              me: {
+                ...this.auth.creds.me,
+                name: dispatched.newMeName,
+              },
+            })
+          }
+        }
+
+        pendingCollections = nextPending
+      }
+    }
+
+    const resultPromise = this.appStateSyncChain.then(execute, execute)
+    this.appStateSyncChain = resultPromise.then(
+      () => undefined,
+      () => undefined
+    )
+    return resultPromise
+  }
+
+  /**
    * Decripta e decodifica uma stanza `<message>` recebida, despachando eventos derivados de
    * `ProtocolMessage` (`messages.delete`, `messages.update`, `messaging-history.set`) e emitindo
    * `'messages.upsert'` no formato estruturado `{ messages, type: 'notify' | 'append' }`.
@@ -1314,10 +1895,14 @@ export class WhatsAppClient extends EventEmitter {
    */
   private async handleIncomingMessage(node: BinaryNode): Promise<void> {
     try {
+      const isPeerCategory = node.attrs.category === 'peer'
       const dedupKey = this.getMessageDedupKey(node)
       if (dedupKey) {
         const alreadyProcessed = this.processedMessageIds.get(dedupKey)
         if (alreadyProcessed) {
+          if (isPeerCategory) {
+            this.sendMessageAck(node)
+          }
           if (!alreadyProcessed.ignored) {
             this.sendDeliveryReceipt(node, alreadyProcessed.fromMe)
           }
@@ -1344,6 +1929,10 @@ export class WhatsAppClient extends EventEmitter {
           protocolMsg?.type === ProtocolMessageType.HISTORY_SYNC_NOTIFICATION &&
           protocolMsg.historySyncNotification
       )
+
+      if (isPeerCategory && (isIgnored || isDecryptionFailure || !isHistorySyncNotification)) {
+        this.sendMessageAck(node)
+      }
 
       if (!isDecryptionFailure) {
         const msgId =
@@ -1428,6 +2017,9 @@ export class WhatsAppClient extends EventEmitter {
           protocolMsg.historySyncNotification,
           undefined,
           () => {
+            if (isPeerCategory) {
+              this.sendMessageAck(node)
+            }
             if (dedupKey) {
               this.rememberProcessedMessage(dedupKey, message.key.fromMe, false)
             }
@@ -1439,7 +2031,47 @@ export class WhatsAppClient extends EventEmitter {
         return
       }
 
-      // 4. Mensagem comum (ou stub CIPHERTEXT) -> `messages.upsert` + `contacts.update` / `chats.update`
+      // 3.5. Compartilhamento de chaves de App State (`APP_STATE_SYNC_KEY_SHARE`)
+      if (
+        protocolMsg?.type === ProtocolMessageType.APP_STATE_SYNC_KEY_SHARE &&
+        protocolMsg.appStateSyncKeyShare
+      ) {
+        const keyUpdates: Record<string, AppStateSyncKeyRecord> = {}
+        let lastKeyId: string | undefined
+
+        for (const item of protocolMsg.appStateSyncKeyShare.keys ?? []) {
+          const rawKeyId = item.keyId?.keyId
+          const rawKeyData = item.keyData?.keyData
+          if (!rawKeyId || rawKeyId.length === 0 || !rawKeyData || rawKeyData.length === 0) {
+            continue
+          }
+          const keyIdBase64 = Buffer.from(rawKeyId).toString('base64')
+          keyUpdates[keyIdBase64] = {
+            keyData: new Uint8Array(rawKeyData),
+            ...(item.keyData?.fingerprint ? { fingerprint: item.keyData.fingerprint } : {}),
+            ...(item.keyData?.timestamp !== undefined ? { timestamp: item.keyData.timestamp } : {}),
+          }
+          lastKeyId = keyIdBase64
+        }
+
+        if (this.auth && Object.keys(keyUpdates).length > 0) {
+          await this.auth.keys.set({ 'app-state-sync-key': keyUpdates })
+        }
+        if (lastKeyId) {
+          await this.updateCreds({ myAppStateKeyId: lastKeyId })
+        }
+        return
+      }
+
+      // 4. Mensagem comum (ou stub CIPHERTEXT / <unavailable>) -> `messages.upsert` + `contacts.update` / `chats.update`
+      if (
+        Boolean(BinaryProtocol.getChildNode(node, 'unavailable')) &&
+        this.signal &&
+        this.auth?.creds.me?.id
+      ) {
+        void this.requestPlaceholderResend(message.key).catch(() => {})
+      }
+
       const event: MessagesUpsertEvent = {
         messages: [message],
         type,
@@ -1984,6 +2616,53 @@ export class WhatsAppClient extends EventEmitter {
       },
     }
 
+    return this.sendPeerDataOperationRequest(protoMessage)
+  }
+
+  /**
+   * Solicita ao aparelho principal o reenvio de uma mensagem recebida como placeholder (`<unavailable>`).
+   *
+   * @param messageKey - Chave da mensagem indisponível (`remoteJid`, `id`, `fromMe`, opcionalmente `participant`).
+   * @returns Identificador único (`requestId` / `messageId`) da solicitação enviada ao aparelho principal.
+   */
+  async requestPlaceholderResend(messageKey: WAMessageKey): Promise<string> {
+    if (!this.auth?.creds.me?.id) {
+      throw new Error(
+        'Not authenticated: creds.me.id is required to call requestPlaceholderResend()'
+      )
+    }
+    if (!messageKey?.remoteJid || !messageKey?.id) {
+      throw new Error(
+        'messageKey with valid remoteJid and id is required to call requestPlaceholderResend()'
+      )
+    }
+    if (!this.signal) {
+      throw new Error(
+        'Signal engine is not initialized: cannot encrypt peer message in requestPlaceholderResend()'
+      )
+    }
+
+    const protoMessage: WAMessageContent = {
+      protocolMessage: {
+        type: 16, // PEER_DATA_OPERATION_REQUEST_MESSAGE
+        peerDataOperationRequestMessage: {
+          peerDataOperationRequestType: 0, // PLACEHOLDER_MESSAGE_RESEND
+          placeholderMessageResendRequest: [{ messageKey }],
+        },
+      },
+    }
+
+    return this.sendPeerDataOperationRequest(protoMessage)
+  }
+
+  private async sendPeerDataOperationRequest(protoMessage: WAMessageContent): Promise<string> {
+    if (!this.auth?.creds.me?.id) {
+      throw new Error('Not authenticated: creds.me.id is required to send peer data operation')
+    }
+    if (!this.signal) {
+      throw new Error('Signal engine is not initialized: cannot encrypt peer message')
+    }
+
     const messageId = MessageBuilder.generateMessageId()
     const timestamp = Math.floor(Date.now() / 1000)
     const meJid = normalizeUserJid(this.auth.creds.me.id)
@@ -2272,11 +2951,23 @@ export class WhatsAppClient extends EventEmitter {
     if (BinaryProtocol.getChildNode(userNode, 'error')) {
       return null
     }
+    return this.parsePreKeyBundleNodes(userNode)
+  }
 
-    const regNode = BinaryProtocol.getChildNode(userNode, 'registration')
-    const identityNode = BinaryProtocol.getChildNode(userNode, 'identity')
-    const skeyNode = BinaryProtocol.getChildNode(userNode, 'skey')
-    const keyNode = BinaryProtocol.getChildNode(userNode, 'key')
+  /**
+   * Extrai um `RemotePreKeyBundle` a partir de um nó contendo `<identity>`, `<skey>`, `<key>`
+   * e opcionalmente `<registration>` (ou `regNodeOverride`).
+   *
+   * @internal
+   */
+  private parsePreKeyBundleNodes(
+    bundleNode: BinaryNode,
+    regNodeOverride?: BinaryNode
+  ): RemotePreKeyBundle | null {
+    const regNode = regNodeOverride ?? BinaryProtocol.getChildNode(bundleNode, 'registration')
+    const identityNode = BinaryProtocol.getChildNode(bundleNode, 'identity')
+    const skeyNode = BinaryProtocol.getChildNode(bundleNode, 'skey')
+    const keyNode = BinaryProtocol.getChildNode(bundleNode, 'key')
 
     const readBigEndianUint = (bytes: Uint8Array | undefined): number => {
       if (!bytes || bytes.length === 0) return 0
@@ -2588,6 +3279,35 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Retorna o JID consistente do próprio dispositivo para `SenderKey` de grupos,
+   * priorizando `creds.me.lid` (preservando `:device` de `creds.me.id` quando ausente em `me.lid`)
+   * com fallback para `creds.me.id ?? 'self@s.whatsapp.net'`.
+   *
+   * @internal
+   */
+  private getOwnGroupSenderJid(): string {
+    const meId = this.auth?.creds.me?.id
+    const meLid = this.auth?.creds.me?.lid
+    if (meLid) {
+      const meLidHasDevice = meLid.split('@')[0]?.includes(':') ?? false
+      if (meLidHasDevice) {
+        return normalizeDeviceJid(meLid)
+      }
+      const meIdDeviceStr = meId?.split('@')[0]?.split(':')[1]
+      const meIdDeviceNum = meIdDeviceStr ? Number.parseInt(meIdDeviceStr, 10) : 0
+      if (Number.isFinite(meIdDeviceNum) && meIdDeviceNum > 0) {
+        const meLidBase = this.normalizeLidUserJid(meLid)
+        if (meLidBase) {
+          const [lidUser] = meLidBase.split('@')
+          return `${lidUser}:${meIdDeviceNum}@lid`
+        }
+      }
+      return normalizeDeviceJid(meLid)
+    }
+    return meId ?? 'self@s.whatsapp.net'
+  }
+
+  /**
    * Verifica se um JID de dispositivo corresponde exatamente ao dispositivo local conectado (`creds.me.id` ou `creds.me.lid`).
    *
    * @internal
@@ -2828,27 +3548,17 @@ export class WhatsAppClient extends EventEmitter {
     let shouldIncludeDeviceIdentity = false
 
     if (jid.endsWith('@g.us')) {
-      const senderJid = this.auth?.creds.me?.id ?? 'self@s.whatsapp.net'
-      let senderKeyState = await this.signal.getGroupSenderKey(jid, senderJid)
-      let distributionBytes: Uint8Array
+      const senderJid = this.getOwnGroupSenderJid()
+      const { distributionBytes, isNew } = await this.getOrCreateGroupSenderKey(jid, senderJid)
       let senderKeyMemory: Record<string, boolean>
 
-      if (!senderKeyState) {
-        const created = await this.signal.createSenderKeyDistribution(jid, senderJid)
-        senderKeyState = created.state
-        distributionBytes = created.distributionMessage
+      if (isNew) {
         senderKeyMemory = {}
       } else {
-        // Re-codifica a SenderKeyDistributionMessage no estado atual ANTES de encryptSenderKeyMessage avançar a iteração
-        distributionBytes = encodeSenderKeyDistributionMessage({
-          id: senderKeyState.keyId,
-          iteration: senderKeyState.iteration,
-          chainKey: senderKeyState.chainKey,
-          signingKey: senderKeyState.signingPublicKey,
-        })
         const memRecord = this.auth
           ? await this.auth.keys.get<Record<string, boolean>>('sender-key-memory', [jid])
           : {}
+        this.knownSenderKeyMemoryGroups.add(jid)
         senderKeyMemory = { ...(memRecord[jid] ?? {}) }
       }
 
@@ -2919,6 +3629,7 @@ export class WhatsAppClient extends EventEmitter {
           for (const encJid of encryptedJids) {
             senderKeyMemory[encJid] = true
           }
+          this.knownSenderKeyMemoryGroups.add(jid)
           await this.auth.keys.set({
             'sender-key-memory': {
               [jid]: senderKeyMemory,
@@ -3144,6 +3855,7 @@ export class WhatsAppClient extends EventEmitter {
       this.msgRetryCounterMap.clear()
       this.userDevicesCache.clear()
       this.groupMetadataCache.clear()
+      this.knownSenderKeyMemoryGroups.clear()
       const logoutError = new DisconnectError(
         DisconnectReason.loggedOut,
         msg || 'Intentional Logout',
@@ -3300,3 +4012,4 @@ export {
   buildClientPayload,
   type WAVersionFetchResult,
 } from '../socket/index.js'
+export * from './appState.js'

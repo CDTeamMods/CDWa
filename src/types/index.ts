@@ -1,4 +1,5 @@
 import type { DisconnectError } from '../socket/errors.js'
+import type { WAMessageContent, WAMessageKey } from '../messages/proto.js'
 
 /**
  * Tipos fundamentais do protocolo CDWA e do cliente WhatsApp Web Multi-Device.
@@ -162,6 +163,8 @@ export interface SocketConfig {
   shouldIgnoreJid?: (jid: string) => boolean
   /** Número máximo de tentativas de `<receipt type="retry">` por mensagem com falha de decriptação (Padrão: 5) */
   maxMsgRetryCount?: number
+  /** Callback opcional para recuperar uma mensagem enviada ao processar `<receipt type="retry">` recebido */
+  getMessage?: (key: WAMessageKey) => Promise<WAMessageContent | undefined>
   /** Estado de autenticação obtido via `useSecureAuthState()` */
   auth?: AuthenticationState
   /** Configurações de segurança para armazenamento em disco */

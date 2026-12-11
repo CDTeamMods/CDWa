@@ -220,8 +220,13 @@ export interface WAHistorySyncOnDemandRequest {
   oldestMsgTimestampMs?: number
 }
 
+export interface WAPlaceholderMessageResendRequest {
+  messageKey?: Partial<WAMessageKey>
+}
+
 export interface WAPeerDataOperationRequestMessage {
   peerDataOperationRequestType?: number
+  placeholderMessageResendRequest?: WAPlaceholderMessageResendRequest[]
   historySyncOnDemandRequest?: WAHistorySyncOnDemandRequest
 }
 
@@ -259,10 +264,36 @@ export interface WAHistorySync {
   progress?: number
 }
 
+export interface WAAppStateSyncKeyId {
+  keyId?: Uint8Array
+}
+
+export interface WAAppStateSyncKeyFingerprint {
+  rawId?: number
+  currentIndex?: number
+  deviceIndexes?: number[]
+}
+
+export interface WAAppStateSyncKeyData {
+  keyData?: Uint8Array
+  fingerprint?: WAAppStateSyncKeyFingerprint
+  timestamp?: number
+}
+
+export interface WAAppStateSyncKey {
+  keyId?: WAAppStateSyncKeyId
+  keyData?: WAAppStateSyncKeyData
+}
+
+export interface WAAppStateSyncKeyShare {
+  keys?: WAAppStateSyncKey[]
+}
+
 export interface WAProtocolMessage {
   key?: Partial<WAMessageKey>
   type?: number
   historySyncNotification?: WAHistorySyncNotification
+  appStateSyncKeyShare?: WAAppStateSyncKeyShare
   editedMessage?: WAMessageContent
   timestampMs?: number
   peerDataOperationRequestMessage?: WAPeerDataOperationRequestMessage
@@ -2085,6 +2116,81 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
               else hsReader.skipType(hw)
             }
             protoMsg.historySyncNotification = notif
+          } else if (sf === 7 && sw === 2) {
+            const shareReader = protobuf.Reader.create(sub.bytes())
+            const share: WAAppStateSyncKeyShare = { keys: [] }
+            while (shareReader.pos < shareReader.len) {
+              const sht = shareReader.uint32()
+              const shf = sht >>> 3
+              const shw = sht & 7
+              if (shf === 1 && shw === 2) {
+                const keyReader = protobuf.Reader.create(shareReader.bytes())
+                const syncKey: WAAppStateSyncKey = {}
+                while (keyReader.pos < keyReader.len) {
+                  const kt = keyReader.uint32()
+                  const kf = kt >>> 3
+                  const kw = kt & 7
+                  if (kf === 1 && kw === 2) {
+                    const idReader = protobuf.Reader.create(keyReader.bytes())
+                    const keyIdObj: WAAppStateSyncKeyId = {}
+                    while (idReader.pos < idReader.len) {
+                      const it = idReader.uint32()
+                      if ((it >>> 3) === 1 && (it & 7) === 2) {
+                        keyIdObj.keyId = new Uint8Array(idReader.bytes())
+                      } else {
+                        idReader.skipType(it & 7)
+                      }
+                    }
+                    syncKey.keyId = keyIdObj
+                  } else if (kf === 2 && kw === 2) {
+                    const kdReader = protobuf.Reader.create(keyReader.bytes())
+                    const keyDataObj: WAAppStateSyncKeyData = {}
+                    while (kdReader.pos < kdReader.len) {
+                      const dt = kdReader.uint32()
+                      const df = dt >>> 3
+                      const dw = dt & 7
+                      if (df === 1 && dw === 2) {
+                        keyDataObj.keyData = new Uint8Array(kdReader.bytes())
+                      } else if (df === 2 && dw === 2) {
+                        const fpReader = protobuf.Reader.create(kdReader.bytes())
+                        const fp: WAAppStateSyncKeyFingerprint = {}
+                        while (fpReader.pos < fpReader.len) {
+                          const ft = fpReader.uint32()
+                          const ff = ft >>> 3
+                          const fw = ft & 7
+                          if (ff === 1 && fw === 0) fp.rawId = fpReader.uint32()
+                          else if (ff === 2 && fw === 0) fp.currentIndex = fpReader.uint32()
+                          else if (ff === 3 && fw === 2) {
+                            const packedEnd = fpReader.uint32() + fpReader.pos
+                            if (!fp.deviceIndexes) fp.deviceIndexes = []
+                            while (fpReader.pos < packedEnd) {
+                              fp.deviceIndexes.push(fpReader.uint32())
+                            }
+                          } else if (ff === 3 && fw === 0) {
+                            if (!fp.deviceIndexes) fp.deviceIndexes = []
+                            fp.deviceIndexes.push(fpReader.uint32())
+                          } else {
+                            fpReader.skipType(fw)
+                          }
+                        }
+                        keyDataObj.fingerprint = fp
+                      } else if (df === 3 && dw === 0) {
+                        keyDataObj.timestamp = readInt64AsNumber(kdReader)
+                      } else {
+                        kdReader.skipType(dw)
+                      }
+                    }
+                    syncKey.keyData = keyDataObj
+                  } else {
+                    keyReader.skipType(kw)
+                  }
+                }
+                share.keys!.push(syncKey)
+              } else {
+                shareReader.skipType(shw)
+              }
+            }
+            protoMsg.appStateSyncKeyShare = share
           } else if (sf === 14 && sw === 2) {
             protoMsg.editedMessage = decodeWAMessage(sub.bytes())
           } else if (sf === 15 && sw === 0) {
@@ -2098,6 +2204,23 @@ export function decodeWAMessage(bytes: Uint8Array): WAMessageContent {
               const rw = rt & 7
               if (rf === 1 && rw === 0) {
                 pdo.peerDataOperationRequestType = reqReader.int32()
+              } else if (rf === 2 && rw === 2) {
+                const pmReader = protobuf.Reader.create(reqReader.bytes())
+                const pm: WAPlaceholderMessageResendRequest = {}
+                while (pmReader.pos < pmReader.len) {
+                  const pt = pmReader.uint32()
+                  const pf = pt >>> 3
+                  const pw = pt & 7
+                  if (pf === 1 && pw === 2) {
+                    pm.messageKey = decodeMessageKey(pmReader.bytes())
+                  } else {
+                    pmReader.skipType(pw)
+                  }
+                }
+                if (!pdo.placeholderMessageResendRequest) {
+                  pdo.placeholderMessageResendRequest = []
+                }
+                pdo.placeholderMessageResendRequest.push(pm)
               } else if (rf === 4 && rw === 2) {
                 const hsReader = protobuf.Reader.create(reqReader.bytes())
                 const hs: WAHistorySyncOnDemandRequest = {}
@@ -2396,6 +2519,39 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
       }
       sub.uint32(50).bytes(nWriter.finish())
     }
+    if (p.appStateSyncKeyShare) {
+      const shareWriter = protobuf.Writer.create()
+      for (const item of p.appStateSyncKeyShare.keys ?? []) {
+        const keyWriter = protobuf.Writer.create()
+        if (item.keyId) {
+          const idWriter = protobuf.Writer.create()
+          if (item.keyId.keyId !== undefined) idWriter.uint32(10).bytes(item.keyId.keyId)
+          keyWriter.uint32(10).bytes(idWriter.finish())
+        }
+        if (item.keyData) {
+          const kdWriter = protobuf.Writer.create()
+          if (item.keyData.keyData !== undefined) kdWriter.uint32(10).bytes(item.keyData.keyData)
+          if (item.keyData.fingerprint) {
+            const fp = item.keyData.fingerprint
+            const fpWriter = protobuf.Writer.create()
+            if (fp.rawId !== undefined) fpWriter.uint32(8).uint32(fp.rawId)
+            if (fp.currentIndex !== undefined) fpWriter.uint32(16).uint32(fp.currentIndex)
+            if (fp.deviceIndexes && fp.deviceIndexes.length > 0) {
+              const packed = protobuf.Writer.create()
+              for (const idx of fp.deviceIndexes) {
+                packed.uint32(idx)
+              }
+              fpWriter.uint32(26).bytes(packed.finish())
+            }
+            kdWriter.uint32(18).bytes(fpWriter.finish())
+          }
+          if (item.keyData.timestamp !== undefined) kdWriter.uint32(24).int64(item.keyData.timestamp)
+          keyWriter.uint32(18).bytes(kdWriter.finish())
+        }
+        shareWriter.uint32(10).bytes(keyWriter.finish())
+      }
+      sub.uint32(58).bytes(shareWriter.finish())
+    }
     if (p.editedMessage !== undefined) sub.uint32(114).bytes(encodeWAMessage(p.editedMessage))
     if (p.timestampMs !== undefined) sub.uint32(120).int64(p.timestampMs)
     if (p.peerDataOperationRequestMessage) {
@@ -2403,6 +2559,15 @@ export function encodeWAMessage(msg: WAMessageContent): Uint8Array {
       const reqWriter = protobuf.Writer.create()
       if (pdo.peerDataOperationRequestType !== undefined) {
         reqWriter.uint32(8).int32(pdo.peerDataOperationRequestType)
+      }
+      if (pdo.placeholderMessageResendRequest) {
+        for (const pm of pdo.placeholderMessageResendRequest) {
+          const pmWriter = protobuf.Writer.create()
+          if (pm.messageKey !== undefined) {
+            pmWriter.uint32(10).bytes(encodeMessageKey(pm.messageKey))
+          }
+          reqWriter.uint32(18).bytes(pmWriter.finish())
+        }
       }
       if (pdo.historySyncOnDemandRequest) {
         const hs = pdo.historySyncOnDemandRequest

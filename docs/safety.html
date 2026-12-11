@@ -5,92 +5,101 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Segurança - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <!-- Sidebar -->
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Criptografia</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link active">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link active" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <!-- Main Wrapper -->
   <div class="main-wrapper">
     <header class="header">
-      <a href="index.html">← Voltar para Início</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Motor de Segurança</h1>
-      <p>
+      <h1><svg class="icon icon-success" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> <span data-i18n="safety.h1">Motor de Segurança</span></h1>
+      <p data-i18n="safety.intro">
         O <strong>CDWA</strong> foi desenvolvido com um motor inteligente de proteção e segurança, reproduzindo com fidelidade o comportamento de um usuário humano no WhatsApp Web.
       </p>
 
       <div class="callout warning">
-        <div class="callout-title">Por que automações tradicionais falham?</div>
-        Sistemas automatizados antigos disparam dezenas de mensagens em milissegundos sem enviar presença ("digitando..."), sem marcar mensagens recebidas como lidas e com assinaturas de navegadores obsoletas. As heurísticas de proteção da Meta detectam esse padrão instantaneamente.
+        <div class="callout-title" data-i18n="safety.whyFailTitle">Por que automações tradicionais falham?</div>
+        <span data-i18n="safety.whyFailBody">Sistemas automatizados antigos disparam dezenas de mensagens em milissegundos sem enviar presença ("digitando..."), sem marcar mensagens recebidas como lidas e com assinaturas de navegadores obsoletas. As heurísticas de proteção da Meta detectam esse padrão instantaneamente.</span>
       </div>
 
-      <h2>Os 4 Pilares de Segurança no CDWA</h2>
+      <h2 data-i18n="safety.pillarsTitle">Os 4 Pilares de Segurança no CDWA</h2>
 
-      <h3>1. Simulação de Digitação Humana</h3>
-      <p>
+      <h3 data-i18n="safety.p1Title">1. Simulação de Digitação Humana</h3>
+      <p data-i18n="safety.p1Desc">
         Antes de disparar qualquer mensagem de texto, o CDWA emite o evento <code>composing</code> (digitando...) e aguarda um tempo proporcional à quantidade de caracteres da mensagem (~40 caracteres por segundo, com variação aleatória de jitter), finalizando com <code>paused</code>:
       </p>
       <ul>
-        <li>Mensagens de texto simulam digitação humana realista.</li>
-        <li>Notas de voz em áudio simulam status <code>recording</code> (gravando áudio...) antes do upload.</li>
+        <li data-i18n="safety.p1li1">Mensagens de texto simulam digitação humana realista.</li>
+        <li data-i18n="safety.p1li2">Notas de voz em áudio simulam status <code>recording</code> (gravando áudio...) antes do upload.</li>
       </ul>
 
-      <h3>2. Fila Segura Anti-Flood (Rate Limiting)</h3>
-      <p>
+      <h3 data-i18n="safety.p2Title">2. Fila Segura Anti-Flood (Rate Limiting)</h3>
+      <p data-i18n="safety.p2Desc">
         Mesmo que sua aplicação envie 50 mensagens em um loop <code>for</code>, o CDWA intercepta as requisições na <strong><code>SafeMessageQueue</code></strong>:
       </p>
       <ul>
-        <li>Introduz um intervalo variável (ex: entre 1.2s e 3.5s) entre cada disparo.</li>
-        <li>Limita a taxa máxima por minuto (padrão: 25 mensagens/minuto) para evitar bloqueios por rajada.</li>
+        <li data-i18n="safety.p2li1">Introduz um intervalo variável (ex: entre 1.2s e 3.5s) entre cada disparo.</li>
+        <li data-i18n="safety.p2li2">Limita a taxa máxima por minuto (padrão: 25 mensagens/minuto) para evitar bloqueios por rajada.</li>
       </ul>
 
-      <h3>3. Confirmação de Leitura (Blue Ticks)</h3>
-      <p>
+      <h3 data-i18n="safety.p3Title">3. Confirmação de Leitura (Blue Ticks)</h3>
+      <p data-i18n="safety.p3Desc">
         Humano abre a conversa, lê a mensagem e responde. O CDWA permite marcar as mensagens como lidas antes de responder:
       </p>
       <pre><code>// Marca mensagem como lida (double blue ticks)
 await sock.readMessages([{ remoteJid: jid, id: 'ID_DA_MENSAGEM' }])</code></pre>
 
-      <h3>4. Fingerprint de Navegador e Versão do WhatsApp Web Atualizados</h3>
-      <p>
+      <h3 data-i18n="safety.p4Title">4. Fingerprint de Navegador e Versão do WhatsApp Web Atualizados</h3>
+      <p data-i18n="safety.p4Desc">
         O CDWA se conecta simulando as versões mais recentes do <strong>Google Chrome (v158+)</strong> e <strong>Microsoft Edge (v158+)</strong> no Windows 11 e macOS Sequoia, além de enviar o <code>ClientPayload</code> Protobuf com a versão atualizada do WhatsApp Web (resolvida dinamicamente com <code>fetchLatestWaWebVersion()</code>), eliminando rejeições de protocolo por cliente desatualizado.
       </p>
 
-      <h2>Como Configurar os Recursos de Segurança</h2>
-      <p>Os mecanismos de segurança já vêm ativados por padrão com limites recomendados. Você pode personalizar os parâmetros no <code>makeWASocket</code>:</p>
+      <h2 data-i18n="safety.configTitle">Como Configurar os Recursos de Segurança</h2>
+      <p data-i18n="safety.configDesc">Os mecanismos de segurança já vêm ativados por padrão com limites recomendados. Você pode personalizar os parâmetros no <code>makeWASocket</code>:</p>
 
       <pre><code>import makeWASocket, { useSecureAuthState } from '@cdteam/cdwa'
 
@@ -107,15 +116,15 @@ const sock = makeWASocket({
   },
 })</code></pre>
 
-      <h2>Dicas Extras para Operação Segura de Bots</h2>
+      <h2 data-i18n="safety.tipsTitle">Dicas Extras para Operação Segura de Bots</h2>
       <ul>
-        <li><strong>Aquecimento de Números Novos (Warm-up)</strong>: Chips recém-cadastrados não devem enviar mais que 10 a 15 mensagens por dia na primeira semana. Aumente o volume gradativamente.</li>
-        <li><strong>Evite Spam Não Solicitado</strong>: O maior gatilho de bloqueio são cliques no botão <em>"Bloquear e Denunciar"</em> por parte dos destinatários. Sempre envie mensagens apenas para quem autorizou contato.</li>
-        <li><strong>Variação de Mensagens</strong>: Evite enviar exatamente o mesmo texto repetido para dezenas de pessoas seguidas; alterne saudações (ex: "Olá", "Oi", "Tudo bem?") para criar mensagens únicas.</li>
+        <li data-i18n="safety.tip1"><strong>Aquecimento de Números Novos (Warm-up)</strong>: Chips recém-cadastrados não devem enviar mais que 10 a 15 mensagens por dia na primeira semana. Aumente o volume gradativamente.</li>
+        <li data-i18n="safety.tip2"><strong>Evite Spam Não Solicitado</strong>: O maior gatilho de bloqueio são cliques no botão <em>"Bloquear e Denunciar"</em> por parte dos destinatários. Sempre envie mensagens apenas para quem autorizou contato.</li>
+        <li data-i18n="safety.tip3"><strong>Variação de Mensagens</strong>: Evite enviar exatamente o mesmo texto repetido para dezenas de pessoas seguidas; alterne saudações (ex: "Olá", "Oi", "Tudo bem?") para criar mensagens únicas.</li>
       </ul>
     </main>
 
-    <footer>
+    <footer data-i18n="footer.mit">
       Documentação gerada para GitHub Pages • Licença MIT
     </footer>
   </div>

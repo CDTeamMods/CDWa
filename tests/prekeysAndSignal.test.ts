@@ -590,4 +590,171 @@ describe('PreKey Management, Signal Repository & LID Mapping', () => {
       )
     ).toBe('Mensagem apos rotacao')
   })
+
+  it('deve disparar uploadPreKeys(30) ao receber <notification type="encrypt"><count value="2"/></notification> e não disparar quando count >= 10', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+
+    const uploadSpy = vi.spyOn(sock, 'uploadPreKeys').mockResolvedValue({
+      count: 30,
+      startPreKeyId: 1,
+      nextPreKeyId: 31,
+    })
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation(() => {})
+
+    // 1. count < 10 -> deve disparar uploadPreKeys(30)
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'notification',
+        { id: 'notif-encrypt-low', type: 'encrypt', from: 's.whatsapp.net' },
+        [BinaryProtocol.createNode('count', { value: '2' })]
+      )
+    )
+
+    await vi.waitFor(() => {
+      expect(uploadSpy).toHaveBeenCalledWith(30)
+    })
+
+    uploadSpy.mockClear()
+
+    // 2. count >= 10 -> não deve disparar uploadPreKeys
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'notification',
+        { id: 'notif-encrypt-ok', type: 'encrypt', from: 's.whatsapp.net' },
+        [BinaryProtocol.createNode('count', { value: '10' })]
+      )
+    )
+
+    await new Promise((r) => setTimeout(r, 30))
+    expect(uploadSpy).not.toHaveBeenCalled()
+  })
+
+  it('deve fazer fallback e migração de sessão PN <-> LID em decryptWhisperMessage e decryptPreKeyWhisperMessage', async () => {
+    const aliceDir = await createTempDir()
+    const bobDir = await createTempDir()
+    const aliceAuth = await useSecureAuthState(aliceDir)
+    const bobAuth = await useSecureAuthState(bobDir)
+
+    const aliceSock = makeWASocket({ auth: aliceAuth })
+    const bobSock = makeWASocket({ auth: bobAuth })
+
+    const bobPnJid = '5519999999999@s.whatsapp.net'
+    const bobLidJid = '57033055285430@lid'
+    const bobPnDevice2Jid = '5519999999999:2@s.whatsapp.net'
+    const bobLidDevice2Jid = '57033055285430:2@lid'
+
+    await aliceSock.signal!.storeLIDPNMappings([{ lid: bobLidJid, pn: bobPnJid }])
+    await bobSock.signal!.storeLIDPNMappings([{ lid: bobLidJid, pn: bobPnJid }])
+
+    // --- Caso 1: Sessão salva no endereço PN, mensagens chegam pelo @lid (pkmsg + msg) ---
+    const alicePreKey1 = CryptoEngine.generateKeyPair()
+    await aliceAuth.keys.set({ 'pre-key': { '10': alicePreKey1 } })
+
+    const aliceBundleForBob = {
+      registrationId: aliceAuth.creds.registrationId,
+      identityKey: aliceAuth.creds.signedIdentityKey.public,
+      signedPreKey: {
+        keyId: aliceAuth.creds.signedPreKey.keyId,
+        public: aliceAuth.creds.signedPreKey.public,
+      },
+      preKey: {
+        keyId: 10,
+        public: alicePreKey1.public,
+      },
+    }
+
+    // Bob inicia sessão X3DH com Alice usando um JID PN de Alice e depois troca mensagens
+    // Na Alice: estabelecemos a sessão inicial no endereço PN de Bob (5519999999999.0)
+    const bobPreKey1 = CryptoEngine.generateKeyPair()
+    await bobAuth.keys.set({ 'pre-key': { '20': bobPreKey1 } })
+
+    const bobBundle = {
+      registrationId: bobAuth.creds.registrationId,
+      identityKey: bobAuth.creds.signedIdentityKey.public,
+      signedPreKey: {
+        keyId: bobAuth.creds.signedPreKey.keyId,
+        public: bobAuth.creds.signedPreKey.public,
+      },
+      preKey: {
+        keyId: 20,
+        public: bobPreKey1.public,
+      },
+    }
+
+    // Bob cria sessão X3DH com Alice e envia pkmsg #1 e pkmsg #2 consecutivas (mesma baseKey, preKeyId 10)
+    const { session: bobInitiatorSession, baseKey: bobBaseKey } = initInitiatorSession({
+      localIdentityKey: bobAuth.creds.signedIdentityKey,
+      remoteBundle: aliceBundleForBob,
+    })
+    const makeBobPkmsg = (text: string) =>
+      encodePreKeyWhisperMessage({
+        registrationId: bobAuth.creds.registrationId,
+        preKeyId: 10,
+        signedPreKeyId: aliceBundleForBob.signedPreKey.keyId,
+        baseKey: bobBaseKey.public,
+        identityKey: bobAuth.creds.signedIdentityKey.public,
+        message: ratchetEncrypt(bobInitiatorSession, new TextEncoder().encode(text)),
+      })
+
+    const pkmsg1Bytes = makeBobPkmsg('msg pkmsg 1')
+
+    // Alice decripta pkmsg #1 pelo endereço PN -> sessão fica salva em 5519999999999.0
+    const pt1 = await aliceSock.signal!.decryptPreKeyWhisperMessage(bobPnJid, pkmsg1Bytes)
+    expect(new TextDecoder().decode(pt1)).toBe('msg pkmsg 1')
+    expect(await aliceSock.signal!.getSession('5519999999999.0')).not.toBeNull()
+    expect(await aliceSock.signal!.getSession('57033055285430_1.0')).toBeNull()
+
+    // Bob envia outra pkmsg consecutiva (mesma baseKey, preKey #10 já consumida), agora chegando via @lid
+    const pkmsg2Bytes = makeBobPkmsg('msg pkmsg 2 via lid')
+
+    const pt2 = await aliceSock.signal!.decryptPreKeyWhisperMessage(bobLidJid, pkmsg2Bytes)
+    expect(new TextDecoder().decode(pt2)).toBe('msg pkmsg 2 via lid')
+    // Sessão deve ter sido migrada para o endereço LID
+    expect(await aliceSock.signal!.getSession('57033055285430_1.0')).not.toBeNull()
+
+    // --- Caso 2: Sessão salva no endereço LID (:2), mensagem whisper (msg) chega pelo PN (:2) ---
+    // Bob (device 2) envia pkmsg para Alice usando o mesmo par LID/PN
+    const alicePreKey2 = CryptoEngine.generateKeyPair()
+    await aliceAuth.keys.set({ 'pre-key': { '11': alicePreKey2 } })
+    const pkmsgDev2 = await bobSock.signal!.encryptMessage(
+      '5511888888888@s.whatsapp.net',
+      new TextEncoder().encode('init dev2'),
+      { ...aliceBundleForBob, preKey: { keyId: 11, public: alicePreKey2.public } },
+      bobAuth.creds
+    )
+
+    // Alice decripta inicialmente pelo LID :2 -> salva em 57033055285430_1.2
+    await aliceSock.signal!.decryptPreKeyWhisperMessage(bobLidDevice2Jid, pkmsgDev2.ciphertext)
+    expect(await aliceSock.signal!.getSession('57033055285430_1.2')).not.toBeNull()
+    expect(await aliceSock.signal!.getSession('5519999999999.2')).toBeNull()
+
+    // Alice responde a Bob para rotacionar o ratchet de Bob para `msg`
+    const replyToBob = await aliceSock.signal!.encryptMessage(
+      bobLidDevice2Jid,
+      new TextEncoder().encode('reply alice'),
+      bobBundle,
+      aliceAuth.creds
+    )
+    expect(replyToBob.type).toBe('msg')
+
+    // Bob decripta resposta de Alice (para avançar ratchet) e envia próxima `msg`
+    await bobSock.signal!.decryptWhisperMessage('5511888888888@s.whatsapp.net', replyToBob.ciphertext)
+    const msgFromBob = await bobSock.signal!.encryptMessage(
+      '5511888888888@s.whatsapp.net',
+      new TextEncoder().encode('whisper via pn dev2')
+    )
+    expect(msgFromBob.type).toBe('msg')
+
+    // Mensagem `msg` chega pelo PN :2 -> deve fazer fallback para 57033055285430_1.2 e migrar para 5519999999999.2
+    const ptWhisper = await aliceSock.signal!.decryptWhisperMessage(
+      bobPnDevice2Jid,
+      msgFromBob.ciphertext
+    )
+    expect(new TextDecoder().decode(ptWhisper)).toBe('whisper via pn dev2')
+    expect(await aliceSock.signal!.getSession('5519999999999.2')).not.toBeNull()
+  })
 })

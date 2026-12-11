@@ -5,62 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Arquitetura & Segurança - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link active">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link active" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <div class="main-wrapper">
     <header class="header">
-      <a href="index.html">← Voltar para Início</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Arquitetura & Segurança Criptográfica 🔒</h1>
-      <p>Entenda como o CDWA implementa as camadas de transporte e proteção ponta a ponta do WhatsApp.</p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> <span data-i18n="arch.h1">Arquitetura & Segurança Criptográfica</span></h1>
+      <p data-i18n="arch.intro">Entenda como o CDWA implementa as camadas de transporte e proteção ponta a ponta do WhatsApp.</p>
 
-      <h2>1. Camada de Transporte: Noise Protocol</h2>
-      <p>
+      <h2 data-i18n="arch.s1">1. Camada de Transporte: Noise Protocol</h2>
+      <p data-i18n="arch.s1p">
         O CDWA se conecta via WebSocket seguro e realiza imediatamente o handshake <strong>Noise_XX_25519_AESGCM_SHA256</strong>:
       </p>
       <ul>
-        <li><strong>Prólogo Oficial</strong>: <code>WA\x06\x03</code> (dicionário v3) prefixado no pacote de saudação.</li>
-        <li><strong>Chaves Efêmeras</strong>: Geração de par de chaves Curve25519 para garantir que sessões passadas não possam ser descriptografadas (Perfect Forward Secrecy).</li>
-        <li><strong>ClientPayload Protobuf</strong>: Envio da versão atualizada do WhatsApp Web (<code>[2, 3000, 1056755207]</code> ou resolvida dinamicamente via <code>fetchLatestWaWebVersion()</code>).</li>
-        <li><strong>Cifras Simétricas</strong>: Divisão em <code>writeCipher</code> e <code>readCipher</code> com Nonce sequencial de 64-bit para evitar ataques de repetição.</li>
+        <li data-i18n="arch.s1li1"><strong>Prólogo Oficial</strong>: <code>WA\x06\x03</code> (dicionário v3) prefixado no pacote de saudação.</li>
+        <li data-i18n="arch.s1li2"><strong>Chaves Efêmeras</strong>: Geração de par de chaves Curve25519 para garantir que sessões passadas não possam ser descriptografadas (Perfect Forward Secrecy).</li>
+        <li data-i18n="arch.s1li3"><strong>ClientPayload Protobuf</strong>: Envio da versão atualizada do WhatsApp Web (<code>[2, 3000, 1056755207]</code> ou resolvida dinamicamente via <code>fetchLatestWaWebVersion()</code>).</li>
+        <li data-i18n="arch.s1li4"><strong>Cifras Simétricas</strong>: Divisão em <code>writeCipher</code> e <code>readCipher</code> com Nonce sequencial de 64-bit para evitar ataques de repetição.</li>
       </ul>
 
-      <h2>2. Formato Binário WABinary</h2>
-      <p>
+      <h2 data-i18n="arch.s2">2. Formato Binário WABinary</h2>
+      <p data-i18n="arch.s2p">
         O WhatsApp compacta stanzas XML em bytes binários. O motor <code>BinaryProtocol</code> converte nós estruturados:
       </p>
       <pre><code>// Estrutura de Stanza no CDWA
@@ -70,20 +79,20 @@ const node = BinaryProtocol.createNode('iq', {
   xmlns: 'pair-device',
 })</code></pre>
 
-      <h2>3. Blindagem de Credenciais e Pareamento Seguro</h2>
+      <h2 data-i18n="arch.s3">3. Blindagem de Credenciais e Pareamento Seguro</h2>
       <div class="callout warning">
-        <div class="callout-title">O Risco do Baileys Tradicional</div>
-        No Baileys, salvar credenciais com <code>useMultiFileAuthState</code> gera arquivos JSON com chaves privadas em texto puro. Se seu servidor for violado, suas sessões são expostas.
+        <div class="callout-title" data-i18n="arch.riskTitle">O Risco do Baileys Tradicional</div>
+        <span data-i18n="arch.riskBody">No Baileys, salvar credenciais com <code>useMultiFileAuthState</code> gera arquivos JSON com chaves privadas em texto puro. Se seu servidor for violado, suas sessões são expostas.</span>
       </div>
-      <p>
+      <p data-i18n="arch.s3p1">
         O CDWA resolve isso na raiz: todas as credenciais gravadas no disco passam por derivação de chave via <strong>HKDF-SHA256</strong> e são cifradas com <strong>AES-256-GCM</strong> usando sua senha mestra, com gravações sequenciais livres de <em>race condition</em> e persistência automática de <code>creds.me</code> e <code>creds.registered</code> no <code>pair-success</code>.
       </p>
-      <p>
+      <p data-i18n="arch.s3p2">
         No pareamento por número de telefone (<code>sock.requestPairingCode(phoneNumber)</code>), o código de 8 caracteres em <strong>Base32 Crockford</strong> deriva uma chave AES-256 via <strong>PBKDF2-HMAC-SHA256 (131.072 iterações)</strong> e cifra a chave pública efêmera com <strong>AES-256-CTR</strong> antes do envio da stanza <code>link_code_companion_reg</code>.
       </p>
     </main>
 
-    <footer>
+    <footer data-i18n="footer.mit">
       Documentação gerada para GitHub Pages • Licença MIT
     </footer>
   </div>

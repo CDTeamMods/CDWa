@@ -571,4 +571,131 @@ describe('WhatsAppClient Query & Group Methods', () => {
 
     expect(sentNodes.filter((n) => n.tag === 'message')).toHaveLength(0)
   })
+
+  it('deve cifrar via Signal e enviar PLACEHOLDER_MESSAGE_RESEND (type 0) em requestPlaceholderResend() e disparar automaticamente ao receber <unavailable/>', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+    const sock = makeWASocket({ auth })
+    await sock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999:5@s.whatsapp.net', lid: '1010202030:5@lid' },
+    })
+
+    const primaryDir = await createTempDir()
+    const primaryAuth = await useSecureAuthState(primaryDir)
+    const primarySock = makeWASocket({ auth: primaryAuth })
+    await primarySock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999@s.whatsapp.net', lid: '1010202030@lid' },
+    })
+
+    const bootstrap = await sock.signalRepository!.encryptMessage(
+      '1010202030@lid',
+      new Uint8Array([1, 2, 3]),
+      {
+        registrationId: primaryAuth.creds.registrationId,
+        identityKey: primaryAuth.creds.signedIdentityKey.public,
+        signedPreKey: {
+          keyId: primaryAuth.creds.signedPreKey.keyId,
+          public: primaryAuth.creds.signedPreKey.public,
+        },
+      },
+      auth.creds
+    )
+    await primarySock.signalRepository!.decryptPreKeyWhisperMessage(
+      '1010202030:5@lid',
+      bootstrap.ciphertext,
+      primaryAuth.creds
+    )
+
+    const sentNodes: BinaryNode[] = []
+    vi.spyOn(sock.socket, 'sendNode').mockImplementation((node: BinaryNode) => {
+      sentNodes.push(node)
+    })
+
+    // 1. Chamada explícita a requestPlaceholderResend()
+    const reqId = await sock.requestPlaceholderResend({
+      remoteJid: '120363000000000000@g.us',
+      id: 'UNAVAIL-EXPLICIT-1',
+      fromMe: false,
+      participant: '22222222222222@lid',
+    })
+    expect(reqId).toMatch(/^3EB0/)
+
+    const sentPeerMessages = sentNodes.filter(
+      (n) => n.tag === 'message' && n.attrs.category === 'peer'
+    )
+    expect(sentPeerMessages).toHaveLength(1)
+    const encNode1 = BinaryProtocol.getChildNode(sentPeerMessages[0]!, 'enc')!
+    expect(encNode1.attrs.type).toBe('msg')
+    const decrypted1 = await primarySock.signalRepository!.decryptWhisperMessage(
+      '1010202030:5@lid',
+      encNode1.content as Uint8Array
+    )
+    const decoded1 = decodeWAMessage(unpadRandomMax16(decrypted1))
+    expect(decoded1.protocolMessage).toEqual({
+      type: 16,
+      peerDataOperationRequestMessage: {
+        peerDataOperationRequestType: 0,
+        placeholderMessageResendRequest: [
+          {
+            messageKey: {
+              remoteJid: '120363000000000000@g.us',
+              id: 'UNAVAIL-EXPLICIT-1',
+              fromMe: false,
+              participant: '22222222222222@lid',
+            },
+          },
+        ],
+      },
+    })
+
+    // 2. Disparo automático ao receber <message><unavailable/></message>
+    const upsertPromise = new Promise<any>((resolve) => sock.once('messages.upsert', resolve))
+    sock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: 'UNAVAIL-AUTO-2',
+          from: '5511888888888@s.whatsapp.net',
+          type: 'text',
+          t: '1733000600',
+        },
+        [BinaryProtocol.createNode('unavailable', {})]
+      )
+    )
+
+    const upsertEv = await upsertPromise
+    expect(upsertEv.messages[0].key.id).toBe('UNAVAIL-AUTO-2')
+
+    // Aguarda microtask do requestPlaceholderResend automático
+    await new Promise((r) => setTimeout(r, 25))
+
+    const allPeerMessages = sentNodes.filter(
+      (n) => n.tag === 'message' && n.attrs.category === 'peer'
+    )
+    expect(allPeerMessages).toHaveLength(2)
+    const encNode2 = BinaryProtocol.getChildNode(allPeerMessages[1]!, 'enc')!
+    const decrypted2 = await primarySock.signalRepository!.decryptWhisperMessage(
+      '1010202030:5@lid',
+      encNode2.content as Uint8Array
+    )
+    const decoded2 = decodeWAMessage(unpadRandomMax16(decrypted2))
+    expect(decoded2.protocolMessage).toEqual({
+      type: 16,
+      peerDataOperationRequestMessage: {
+        peerDataOperationRequestType: 0,
+        placeholderMessageResendRequest: [
+          {
+            messageKey: {
+              remoteJid: '5511888888888@s.whatsapp.net',
+              id: 'UNAVAIL-AUTO-2',
+              fromMe: false,
+            },
+          },
+        ],
+      },
+    })
+  })
 })

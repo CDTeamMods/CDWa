@@ -10,6 +10,7 @@ import makeWASocket, {
   MessageStubType,
   buildRetryReceiptNode,
   encodeBigEndian,
+  encodeSignedDeviceIdentity,
   encodeWAMessage,
   padRandomMax16,
   type BinaryNode,
@@ -605,5 +606,447 @@ describe('CIPHERTEXT <receipt type="retry"> Handling', () => {
         registrationId: 12345,
       })
     ).toBeNull()
+  })
+
+  it('buildRetryReceiptNode deve incluir <device-identity> dentro de <keys> apenas quando deviceIdentity não vazio for fornecido', () => {
+    const msgNode = BinaryProtocol.createNode('message', {
+      id: 'DEV-ID-NODE-1',
+      from: '5511999999999@s.whatsapp.net',
+      t: 1733011000,
+    })
+    const baseKeys = {
+      identityKey: new Uint8Array(32).fill(0x11),
+      preKey: { keyId: 7, public: new Uint8Array(32).fill(0x22) },
+      signedPreKey: {
+        keyId: 3,
+        public: new Uint8Array(32).fill(0x33),
+        signature: new Uint8Array(64).fill(0x44),
+      },
+    }
+    const deviceIdentityPayload = new Uint8Array([10, 4, 1, 2, 3, 4, 18, 2, 5, 6])
+
+    const withDeviceIdentity = buildRetryReceiptNode(msgNode, {
+      retryCount: 1,
+      registrationId: 98765,
+      keys: {
+        ...baseKeys,
+        deviceIdentity: deviceIdentityPayload,
+      },
+    })
+    expect(withDeviceIdentity).not.toBeNull()
+    const keysWithDevId = BinaryProtocol.getChildNode(withDeviceIdentity!, 'keys')
+    expect(keysWithDevId).toBeDefined()
+    const devIdNode = BinaryProtocol.getChildNode(keysWithDevId!, 'device-identity')
+    expect(devIdNode).toBeDefined()
+    expect(devIdNode!.content).toEqual(deviceIdentityPayload)
+
+    const withoutDeviceIdentity = buildRetryReceiptNode(msgNode, {
+      retryCount: 1,
+      registrationId: 98765,
+      keys: baseKeys,
+    })
+    expect(withoutDeviceIdentity).not.toBeNull()
+    const keysWithoutDevId = BinaryProtocol.getChildNode(withoutDeviceIdentity!, 'keys')
+    expect(keysWithoutDevId).toBeDefined()
+    expect(BinaryProtocol.getChildNode(keysWithoutDevId!, 'device-identity')).toBeUndefined()
+
+    const emptyDeviceIdentity = buildRetryReceiptNode(msgNode, {
+      retryCount: 1,
+      registrationId: 98765,
+      keys: {
+        ...baseKeys,
+        deviceIdentity: new Uint8Array(0),
+      },
+    })
+    const keysEmptyDevId = BinaryProtocol.getChildNode(emptyDeviceIdentity!, 'keys')
+    expect(BinaryProtocol.getChildNode(keysEmptyDevId!, 'device-identity')).toBeUndefined()
+  })
+
+  it('sendRetryRequest deve incluir <device-identity> em <keys> quando creds.account estiver preenchido e omitir quando ausente', async () => {
+    const account = {
+      details: new Uint8Array([8, 1, 16, 2]),
+      accountSignatureKey: new Uint8Array(32).fill(0xaa),
+      accountSignature: new Uint8Array(64).fill(0xbb),
+      deviceSignature: new Uint8Array(64).fill(0xcc),
+    }
+
+    // Caso 1: creds.account preenchido -> deve incluir <device-identity> codificado
+    const withAccountDir = await createTempDir()
+    const withAccountAuth = await useSecureAuthState(withAccountDir)
+    const withAccountSock = makeWASocket({ auth: withAccountAuth })
+    await withAccountSock.updateCreds({
+      registered: true,
+      me: { id: '5511888888888@s.whatsapp.net' },
+      nextPreKeyId: 10,
+      account,
+    })
+
+    const sentWithAccount = captureSentNodes(withAccountSock)
+    const p1 = waitForUpsert(withAccountSock)
+    withAccountSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        { id: 'DEV-ID-WITH-ACC', from: '5511999999999@s.whatsapp.net', t: 1733012001 },
+        [BinaryProtocol.createNode('enc', { type: 'msg', v: '2' }, new Uint8Array([0x33, 1, 2, 3, 4]))]
+      )
+    )
+    await p1
+
+    const retryWithAccount = sentWithAccount.find(
+      (n) => n.tag === 'receipt' && n.attrs.type === 'retry' && n.attrs.id === 'DEV-ID-WITH-ACC'
+    )
+    expect(retryWithAccount).toBeDefined()
+    const keysWithAccount = BinaryProtocol.getChildNode(retryWithAccount!, 'keys')
+    expect(keysWithAccount).toBeDefined()
+    const devIdWithAccount = BinaryProtocol.getChildNode(keysWithAccount!, 'device-identity')
+    expect(devIdWithAccount).toBeDefined()
+    expect(devIdWithAccount!.content).toEqual(encodeSignedDeviceIdentity(account, true))
+
+    // Caso 2: creds.account ausente -> não deve incluir <device-identity>
+    const withoutAccountDir = await createTempDir()
+    const withoutAccountAuth = await useSecureAuthState(withoutAccountDir)
+    const withoutAccountSock = makeWASocket({ auth: withoutAccountAuth })
+    await withoutAccountSock.updateCreds({
+      registered: true,
+      me: { id: '5511888888888@s.whatsapp.net' },
+      nextPreKeyId: 10,
+      account: undefined,
+    })
+
+    const sentWithoutAccount = captureSentNodes(withoutAccountSock)
+    const p2 = waitForUpsert(withoutAccountSock)
+    withoutAccountSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        { id: 'DEV-ID-NO-ACC', from: '5511999999999@s.whatsapp.net', t: 1733012002 },
+        [BinaryProtocol.createNode('enc', { type: 'msg', v: '2' }, new Uint8Array([0x33, 1, 2, 3, 4]))]
+      )
+    )
+    await p2
+
+    const retryWithoutAccount = sentWithoutAccount.find(
+      (n) => n.tag === 'receipt' && n.attrs.type === 'retry' && n.attrs.id === 'DEV-ID-NO-ACC'
+    )
+    expect(retryWithoutAccount).toBeDefined()
+    const keysWithoutAccount = BinaryProtocol.getChildNode(retryWithoutAccount!, 'keys')
+    expect(keysWithoutAccount).toBeDefined()
+    expect(BinaryProtocol.getChildNode(keysWithoutAccount!, 'device-identity')).toBeUndefined()
+  })
+
+  it('deve processar <receipt type="retry"> recebido (1:1) com <keys>, chamar getMessage, limpar sessão antiga, recifrar pkmsg + <device-identity> e reenviar', async () => {
+    const senderDir = await createTempDir()
+    const receiverDir = await createTempDir()
+    const senderAuth = await useSecureAuthState(senderDir)
+    const receiverAuth = await useSecureAuthState(receiverDir)
+
+    const senderAccount = {
+      details: new Uint8Array([1, 2, 3]),
+      accountSignatureKey: CryptoEngine.generateKeyPair().public,
+      accountSignature: new Uint8Array(64).fill(7),
+      deviceSignature: new Uint8Array(64).fill(8),
+    }
+
+    const receiverJid = '5511777777777@s.whatsapp.net'
+    const getMessage = vi.fn(async (key: { remoteJid?: string | null; id?: string | null }) => {
+      if (key.id === 'RETRY-1TO1-1') {
+        return { conversation: 'Mensagem recuperada para retry 1:1' }
+      }
+      return undefined
+    })
+
+    const senderSock = makeWASocket({ auth: senderAuth, getMessage })
+    const receiverSock = makeWASocket({ auth: receiverAuth })
+    await senderSock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999@s.whatsapp.net' },
+      account: senderAccount,
+    })
+    await receiverSock.updateCreds({
+      registered: true,
+      me: { id: receiverJid },
+      nextPreKeyId: 50,
+    })
+
+    // Estabelece sessão antiga no remetente para garantir que será limpa ao receber <keys>
+    const oldPreKey = CryptoEngine.generateKeyPair()
+    const oldSignedPreKey = CryptoEngine.generateKeyPair()
+    await senderSock.signal!.encryptMessage(
+      receiverJid,
+      new TextEncoder().encode('msg antiga'),
+      {
+        registrationId: 111,
+        identityKey: CryptoEngine.generateKeyPair().public,
+        signedPreKey: { keyId: 1, public: oldSignedPreKey.public },
+        preKey: { keyId: 2, public: oldPreKey.public },
+      },
+      senderAuth.creds
+    )
+    const oldSessionBefore = await senderSock.signal!.getSession(
+      senderSock.signal!.jidToSignalAddress(receiverJid)
+    )
+    expect(oldSessionBefore).not.toBeNull()
+
+    // Receptor gera nova PreKey #50 e monta stanza <receipt type="retry"> com <keys>
+    const newPreKey = CryptoEngine.generateKeyPair()
+    await receiverAuth.keys.set({ 'pre-key': { '50': newPreKey } })
+
+    const retryStanza = BinaryProtocol.createNode(
+      'receipt',
+      {
+        from: receiverJid,
+        id: 'RETRY-1TO1-1',
+        type: 'retry',
+        t: '1733013000',
+      },
+      [
+        BinaryProtocol.createNode('retry', {
+          v: '1',
+          id: 'RETRY-1TO1-1',
+          t: '1733013000',
+          count: '2',
+        }),
+        BinaryProtocol.createNode(
+          'registration',
+          {},
+          encodeBigEndian(receiverAuth.creds.registrationId, 4)
+        ),
+        BinaryProtocol.createNode('keys', {}, [
+          BinaryProtocol.createNode('type', {}, new Uint8Array([DJB_KEY_PREFIX])),
+          BinaryProtocol.createNode('identity', {}, receiverAuth.creds.signedIdentityKey.public),
+          BinaryProtocol.createNode('key', {}, [
+            BinaryProtocol.createNode('id', {}, encodeBigEndian(50, 3)),
+            BinaryProtocol.createNode('value', {}, newPreKey.public),
+          ]),
+          BinaryProtocol.createNode('skey', {}, [
+            BinaryProtocol.createNode(
+              'id',
+              {},
+              encodeBigEndian(receiverAuth.creds.signedPreKey.keyId, 3)
+            ),
+            BinaryProtocol.createNode('value', {}, receiverAuth.creds.signedPreKey.public),
+            BinaryProtocol.createNode('signature', {}, receiverAuth.creds.signedPreKey.signature),
+          ]),
+        ]),
+      ]
+    )
+
+    const sentNodes = captureSentNodes(senderSock)
+    senderSock.socket.emit('node', retryStanza)
+
+    await vi.waitFor(() => {
+      const resent = sentNodes.find(
+        (n) => n.tag === 'message' && n.attrs.id === 'RETRY-1TO1-1'
+      )
+      expect(resent).toBeDefined()
+    })
+
+    expect(getMessage).toHaveBeenCalledWith({
+      remoteJid: receiverJid,
+      id: 'RETRY-1TO1-1',
+      fromMe: true,
+    })
+
+    const resentMsg = sentNodes.find(
+      (n) => n.tag === 'message' && n.attrs.id === 'RETRY-1TO1-1'
+    )!
+    expect(resentMsg.attrs.to).toBe(receiverJid)
+    expect(resentMsg.attrs.type).toBe('text')
+    expect(BinaryProtocol.getChildNode(resentMsg, 'device-identity')).toBeDefined()
+
+    const participantsNode = BinaryProtocol.getChildNode(resentMsg, 'participants')
+    const toNode = participantsNode
+      ? BinaryProtocol.getChildNode(participantsNode, 'to')
+      : undefined
+    const encNode = toNode ? BinaryProtocol.getChildNode(toNode, 'enc') : undefined
+    expect(encNode?.attrs.type).toBe('pkmsg')
+
+    // Receptor deve conseguir decriptar a mensagem reenviada com a nova PreKey #50
+    const upsertPromise = waitForUpsert(receiverSock)
+    receiverSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: 'RETRY-1TO1-1',
+          from: '5511999999999@s.whatsapp.net',
+          t: 1733013001,
+        },
+        [encNode!]
+      )
+    )
+    const upsert = await upsertPromise
+    expect(upsert.messages[0]?.message?.conversation).toBe(
+      'Mensagem recuperada para retry 1:1'
+    )
+  })
+
+  it('deve processar <receipt type="retry"> recebido em grupo com <keys>, reenviando SKDM (pkmsg) + skmsg e <device-identity>', async () => {
+    const senderDir = await createTempDir()
+    const receiverDir = await createTempDir()
+    const senderAuth = await useSecureAuthState(senderDir)
+    const receiverAuth = await useSecureAuthState(receiverDir)
+
+    const senderAccount = {
+      details: new Uint8Array([4, 5, 6]),
+      accountSignatureKey: CryptoEngine.generateKeyPair().public,
+      accountSignature: new Uint8Array(64).fill(9),
+      deviceSignature: new Uint8Array(64).fill(10),
+    }
+
+    const groupId = '120363042000000123@g.us'
+    const participantJid = '5511666666666:2@s.whatsapp.net'
+
+    const getMessage = vi.fn(async () => ({
+      conversation: 'Mensagem de grupo reenviada',
+    }))
+
+    const senderSock = makeWASocket({ auth: senderAuth, getMessage })
+    const receiverSock = makeWASocket({ auth: receiverAuth })
+    await senderSock.updateCreds({
+      registered: true,
+      me: { id: '5511999999999@s.whatsapp.net' },
+      account: senderAccount,
+    })
+    await receiverSock.updateCreds({
+      registered: true,
+      me: { id: participantJid },
+      nextPreKeyId: 70,
+    })
+
+    const newPreKey = CryptoEngine.generateKeyPair()
+    await receiverAuth.keys.set({ 'pre-key': { '70': newPreKey } })
+
+    const retryStanza = BinaryProtocol.createNode(
+      'receipt',
+      {
+        from: groupId,
+        participant: participantJid,
+        id: 'RETRY-GRP-1',
+        type: 'retry',
+        t: '1733014000',
+      },
+      [
+        BinaryProtocol.createNode('retry', {
+          v: '1',
+          id: 'RETRY-GRP-1',
+          t: '1733014000',
+          count: '1',
+        }),
+        BinaryProtocol.createNode(
+          'registration',
+          {},
+          encodeBigEndian(receiverAuth.creds.registrationId, 4)
+        ),
+        BinaryProtocol.createNode('keys', {}, [
+          BinaryProtocol.createNode('identity', {}, receiverAuth.creds.signedIdentityKey.public),
+          BinaryProtocol.createNode('key', {}, [
+            BinaryProtocol.createNode('id', {}, encodeBigEndian(70, 3)),
+            BinaryProtocol.createNode('value', {}, newPreKey.public),
+          ]),
+          BinaryProtocol.createNode('skey', {}, [
+            BinaryProtocol.createNode(
+              'id',
+              {},
+              encodeBigEndian(receiverAuth.creds.signedPreKey.keyId, 3)
+            ),
+            BinaryProtocol.createNode('value', {}, receiverAuth.creds.signedPreKey.public),
+            BinaryProtocol.createNode('signature', {}, receiverAuth.creds.signedPreKey.signature),
+          ]),
+        ]),
+      ]
+    )
+
+    const sentNodes = captureSentNodes(senderSock)
+    senderSock.socket.emit('node', retryStanza)
+
+    await vi.waitFor(() => {
+      const resent = sentNodes.find(
+        (n) => n.tag === 'message' && n.attrs.id === 'RETRY-GRP-1'
+      )
+      expect(resent).toBeDefined()
+    })
+
+    const resent = sentNodes.find(
+      (n) => n.tag === 'message' && n.attrs.id === 'RETRY-GRP-1'
+    )!
+    expect(resent.attrs.to).toBe(groupId)
+    expect(BinaryProtocol.getChildNode(resent, 'device-identity')).toBeDefined()
+
+    const participantsNode = BinaryProtocol.getChildNode(resent, 'participants')
+    const toNode = participantsNode
+      ? BinaryProtocol.getChildNode(participantsNode, 'to')
+      : undefined
+    expect(toNode?.attrs.jid).toBe(participantJid)
+    const skdmEnc = toNode ? BinaryProtocol.getChildNode(toNode, 'enc') : undefined
+    expect(skdmEnc?.attrs.type).toBe('pkmsg')
+
+    const skmsgEnc = BinaryProtocol.getChildrenNodes(resent, 'enc').find(
+      (n) => n.attrs.type === 'skmsg'
+    )
+    expect(skmsgEnc).toBeDefined()
+
+    // Receptor processa SKDM + skmsg e recupera o texto original
+    const upsertPromise = waitForUpsert(receiverSock)
+    receiverSock.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'message',
+        {
+          id: 'RETRY-GRP-1',
+          from: groupId,
+          participant: '5511999999999@s.whatsapp.net',
+          t: 1733014001,
+        },
+        [skdmEnc!, skmsgEnc!]
+      )
+    )
+    const upsert = await upsertPromise
+    expect(upsert.messages[0]?.message?.conversation).toBe('Mensagem de grupo reenviada')
+  })
+
+  it('deve respeitar maxMsgRetryCount e ausência de getMessage ao receber <receipt type="retry">', async () => {
+    const dir = await createTempDir()
+    const auth = await useSecureAuthState(dir)
+
+    // Caso 1: retryCount > maxMsgRetryCount não deve chamar getMessage
+    const getMessage = vi.fn(async () => ({ conversation: 'ignored' }))
+    const sockLimited = makeWASocket({
+      auth,
+      maxMsgRetryCount: 2,
+      getMessage,
+    })
+    const sentLimited = captureSentNodes(sockLimited)
+
+    sockLimited.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'receipt',
+        { from: '5511555555555@s.whatsapp.net', id: 'RETRY-MAX', type: 'retry' },
+        [BinaryProtocol.createNode('retry', { v: '1', id: 'RETRY-MAX', count: '3' })]
+      )
+    )
+    await new Promise((r) => setTimeout(r, 30))
+    expect(getMessage).not.toHaveBeenCalled()
+    expect(sentLimited.filter((n) => n.tag === 'message')).toHaveLength(0)
+
+    // Caso 2: ausência de getMessage não deve lançar erro nem reenviar <message>
+    const sockNoGet = makeWASocket({ auth })
+    const errors: Error[] = []
+    sockNoGet.on('error', (err) => errors.push(err))
+    const sentNoGet = captureSentNodes(sockNoGet)
+
+    sockNoGet.socket.emit(
+      'node',
+      BinaryProtocol.createNode(
+        'receipt',
+        { from: '5511555555555@s.whatsapp.net', id: 'RETRY-NOGET', type: 'retry' },
+        [BinaryProtocol.createNode('retry', { v: '1', id: 'RETRY-NOGET', count: '1' })]
+      )
+    )
+    await new Promise((r) => setTimeout(r, 30))
+    expect(errors).toHaveLength(0)
+    expect(sentNoGet.filter((n) => n.tag === 'message')).toHaveLength(0)
   })
 })

@@ -5,62 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Início Rápido - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link active">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link active" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <div class="main-wrapper">
     <header class="header">
-      <a href="index.html">← Voltar para Início</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Início Rápido (Getting Started) 🚀</h1>
-      <p>Aprenda a instalar o CDWA e conectar seu primeiro bot ao WhatsApp em menos de 2 minutos.</p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> <span data-i18n="gs.h1">Início Rápido (Getting Started)</span></h1>
+      <p data-i18n="gs.intro">Aprenda a instalar o CDWA e conectar seu primeiro bot ao WhatsApp em menos de 2 minutos.</p>
 
-      <h2>1. Instalação</h2>
+      <h2 data-i18n="gs.s1">1. Instalação</h2>
       <pre><code>npm install @cdteam/cdwa</code></pre>
 
-      <p>Ou instale diretamente do repositório GitHub (o script <code>prepare</code> gera o diretório <code>dist/</code> automaticamente):</p>
+      <p data-i18n="gs.githubHint">Ou instale diretamente do repositório GitHub (o script <code>prepare</code> gera o diretório <code>dist/</code> automaticamente):</p>
       <pre><code>npm install github:CDTeamMods/CDWa</code></pre>
 
-      <p>Para projetos TypeScript, garanta que possui as definições de tipo:</p>
+      <p data-i18n="gs.tsHint">Para projetos TypeScript, garanta que possui as definições de tipo:</p>
       <pre><code>npm install -D @types/node typescript</code></pre>
 
-      <h2>2. Usando em JavaScript Puro (.js)</h2>
-      <p>Você pode usar o CDWA diretamente em projetos JavaScript sem precisar de compiladores ou TypeScript:</p>
+      <h2 data-i18n="gs.s2">2. Usando em JavaScript Puro (.js)</h2>
+      <p data-i18n="gs.jsIntro">Você pode usar o CDWA diretamente em projetos JavaScript sem precisar de compiladores ou TypeScript:</p>
 
-      <h3>Com ES Modules (import - .js)</h3>
+      <h3 data-i18n="gs.esmTitle">Com ES Modules (import - .js)</h3>
       <pre><code>import makeWASocket, {
   useSecureAuthState,
   fetchLatestWaWebVersion
@@ -72,12 +81,12 @@ async function start() {
   const sock = makeWASocket({ auth, version, printQRInTerminal: true })
 
   sock.on('creds.update', (update) => {
-    console.log('🔑 Credenciais atualizadas:', update)
+    console.log('Credenciais atualizadas:', update)
   })
 
   sock.on('connection.update', (update) => {
     if (update.qr) console.log('QR Code:', update.qr)
-    if (update.connection === 'open') console.log('✅ Conectado via JS puro!')
+    if (update.connection === 'open') console.log('Conectado via JS puro!')
   })
 
   await sock.connect()
@@ -91,7 +100,7 @@ async function start() {
 
 start()</code></pre>
 
-      <h3>Com CommonJS (require - .cjs)</h3>
+      <h3 data-i18n="gs.cjsTitle">Com CommonJS (require - .cjs)</h3>
       <pre><code>const { default: makeWASocket, useSecureAuthState } = require('@cdteam/cdwa')
 
 async function start() {
@@ -100,7 +109,7 @@ async function start() {
 
   sock.on('connection.update', (update) => {
     if (update.qr) console.log('QR Code:', update.qr)
-    if (update.connection === 'open') console.log('✅ Conectado via CommonJS!')
+    if (update.connection === 'open') console.log('Conectado via CommonJS!')
   })
 
   await sock.connect()
@@ -108,12 +117,12 @@ async function start() {
 
 start()</code></pre>
 
-      <h2>3. Executando com Node.js Puro</h2>
+      <h2 data-i18n="gs.s3">3. Executando com Node.js Puro</h2>
       <pre><code>node bot.js</code></pre>
-      <p>Abra seu WhatsApp no smartphone, acesse <strong>Aparelhos Conectados</strong> e aponte a câmera para o QR Code gerado!</p>
+      <p data-i18n="gs.runHint">Abra seu WhatsApp no smartphone, acesse <strong>Aparelhos Conectados</strong> e aponte a câmera para o QR Code gerado!</p>
     </main>
 
-    <footer>
+    <footer data-i18n="footer.mit">
       Documentação gerada para GitHub Pages • Licença MIT
     </footer>
   </div>

@@ -5,52 +5,61 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Envio de Mensagens - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link active">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link active" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <div class="main-wrapper">
     <header class="header">
-      <a href="index.html">← Voltar para Início</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Guia Completo de Envio de Mensagens 📩</h1>
-      <p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg> <span data-i18n="send.h1">Guia Completo de Envio de Mensagens</span></h1>
+      <p data-i18n="send.intro">
         O método <code>sock.sendMessage(jid, content, options)</code> codifica o payload em Protobuf <code>WAProto.Message</code>, realiza o upload criptografado de mídias na CDN da Meta (<code>url</code> / <code>directPath</code>), cifra o pacote via <strong>Signal E2EE</strong> (<code>pkmsg</code>/<code>msg</code> 1:1 ou <code>skmsg</code> em grupos) e retorna <code>{ key, messageTimestamp, messageId, message }</code>.
       </p>
 
-      <h2>1. Mensagem de Texto e Link Preview</h2>
+      <h2 data-i18n="send.s1">1. Mensagem de Texto e Link Preview</h2>
       <pre><code>const res = await sock.sendMessage(jid, {
   text: 'Confira a documentação: https://cdteammods.github.io/CDWa/',
   linkPreview: {
@@ -62,20 +71,20 @@
 
 console.log(res.key.id, res.messageTimestamp)</code></pre>
 
-      <h2>2. Mensagem de Imagem (Buffer, Stream ou URL)</h2>
+      <h2 data-i18n="send.s2">2. Mensagem de Imagem (Buffer, Stream ou URL)</h2>
       <pre><code>await sock.sendMessage(jid, {
   image: { url: 'https://exemplo.com/foto.jpg' },
   caption: 'Legenda da foto!',
 })</code></pre>
 
-      <h2>3. Mensagem de Vídeo / GIF</h2>
+      <h2 data-i18n="send.s3">3. Mensagem de Vídeo / GIF</h2>
       <pre><code>await sock.sendMessage(jid, {
   video: { url: 'https://exemplo.com/video.mp4' },
   caption: 'Confira este vídeo!',
   gifPlayback: false,
 })</code></pre>
 
-      <h2>4. Áudio e Notas de Voz (PTT)</h2>
+      <h2 data-i18n="send.s4">4. Áudio e Notas de Voz (PTT)</h2>
       <pre><code>await sock.sendMessage(jid, {
   audio: { url: 'https://exemplo.com/audio.ogg' },
   mimetype: 'audio/ogg; codecs=opus',
@@ -83,7 +92,7 @@ console.log(res.key.id, res.messageTimestamp)</code></pre>
   seconds: 15, // Duração opcional exibida no player PTT
 })</code></pre>
 
-      <h2>5. Figurinhas (Stickers)</h2>
+      <h2 data-i18n="send.s5">5. Figurinhas (Stickers)</h2>
       <pre><code>await sock.sendMessage(jid, {
   sticker: webpBuffer,
   mimetype: 'image/webp',
@@ -91,11 +100,11 @@ console.log(res.key.id, res.messageTimestamp)</code></pre>
   height: 512,
 })</code></pre>
 
-      <h2>6. Figurinhas com Áudio (Sound Stickers) 🔊</h2>
-      <p>
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg> <span data-i18n="send.s6">6. Figurinhas com Áudio (Sound Stickers)</span></h2>
+      <p data-i18n="send.s6p1">
         O CDWA suporta nativamente as <strong>figurinhas com áudio</strong> do WhatsApp (envelope Protobuf <code>audioStickerMessage</code> no campo <code>134</code> com <code>StickerMessage.audioMessage</code> no campo <code>26</code>). O envio faz upload criptografado na CDN da Meta tanto do arquivo <strong>WebP</strong> quanto do áudio <strong>Ogg/Opus</strong>, e injeta automaticamente o chunk <code>EXIF</code> com <code>sound-sha256</code> no WebP para vinculação no cliente oficial.
       </p>
-      <p>
+      <p data-i18n="send.s6p2">
         <strong>Requisitos recomendados pelo WhatsApp:</strong> figurinha WebP animada em <code>512x512</code> e faixa de áudio em <code>audio/ogg; codecs=opus</code> (mono, 48 kHz, até ~10 segundos).
       </p>
       <pre><code>import fs from 'fs'
@@ -108,7 +117,7 @@ await sock.sendAudioSticker(jid, {
   sticker: webpBuffer, // Buffer, Uint8Array, { url } ou { stream }
   audio: opusBuffer,   // Buffer, Uint8Array, { url } ou { stream }
   seconds: 4,          // Duração do áudio em segundos
-  emojis: ['🔊', '😂'], // Opcional (padrão: '🔊')
+  emojis: [':)', 'lol'], // Opcional
   packName: 'Meus Sons',
   packPublisher: 'CDWA',
 })
@@ -122,14 +131,14 @@ await sock.sendMessage(jid, {
   },
 })</code></pre>
 
-      <h2>7. Documentos</h2>
+      <h2 data-i18n="send.s7">7. Documentos</h2>
       <pre><code>await sock.sendMessage(jid, {
   document: { url: 'https://exemplo.com/arquivo.pdf' },
   mimetype: 'application/pdf',
   fileName: 'documento.pdf',
 })</code></pre>
 
-      <h2>8. Localização GPS</h2>
+      <h2 data-i18n="send.s8">8. Localização GPS</h2>
       <pre><code>await sock.sendMessage(jid, {
   location: {
     degreesLatitude: -23.55052,
@@ -139,16 +148,16 @@ await sock.sendMessage(jid, {
   },
 })</code></pre>
 
-      <h2>9. Reações com Emojis</h2>
+      <h2 data-i18n="send.s9">9. Reações com Emojis</h2>
       <pre><code>await sock.sendMessage(jid, {
   react: {
-    text: '🚀',
+    text: '+1',
     key: { remoteJid: jid, id: 'ID_DA_MENSAGEM' },
   },
 })</code></pre>
     </main>
 
-    <footer>
+    <footer data-i18n="footer.mit">
       Documentação gerada para GitHub Pages • Licença MIT
     </footer>
   </div>

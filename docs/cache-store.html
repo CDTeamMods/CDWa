@@ -5,80 +5,89 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Cache em Memória (makeCacheableSignalKeyStore) - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link active">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link active" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <div class="main-wrapper">
     <header class="header">
-      <a href="authentication.html">← Voltar para Autenticação</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="authentication.html" data-i18n="header.backAuth">← Voltar para Autenticação</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Cache em Memória: <code>makeCacheableSignalKeyStore</code> ⚡</h1>
-      <p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> <span data-i18n="cache.h1">Cache em Memória: <code>makeCacheableSignalKeyStore</code></span></h1>
+      <p data-i18n="cache.intro">
         A função <code>makeCacheableSignalKeyStore</code> cria uma camada de cache em memória (RAM) sobre o <strong>SignalKeyStore</strong>, reduzindo drasticamente as operações de Entrada e Saída (I/O) em disco ou banco de dados.
       </p>
 
       <div class="callout success">
-        <div class="callout-title">Otimização Essencial para Produção</div>
-        Equivalente direto à função homônima do <strong>Baileys</strong>, elimina gargalos de latência causados pela leitura e decriptação contínua de arquivos de sessão no disco.
+        <div class="callout-title" data-i18n="cache.optTitle">Otimização Essencial para Produção</div>
+        <span data-i18n="cache.optBody">Equivalente direto à função homônima do <strong>Baileys</strong>, elimina gargalos de latência causados pela leitura e decriptação contínua de arquivos de sessão no disco.</span>
       </div>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>Por que o Cache é Necessário? 🤔</h2>
-      <p>
+      <h2 data-i18n="cache.whyTitle">Por que o Cache é Necessário?</h2>
+      <p data-i18n="cache.whyP1">
         No protocolo Signal do WhatsApp Web Multi-Device, para cada mensagem enviada, recebida ou reação, o cliente precisa consultar e rotacionar chaves criptográficas:
       </p>
       <ul style="margin-left: 20px; margin-bottom: 20px;">
-        <li><code>session</code>: Sessão Double Ratchet para cada contato ou dispositivo vinculado.</li>
-        <li><code>sender-key</code>: Chaves de remetente para envio eficiente em grupos.</li>
-        <li><code>pre-key</code> e <code>signed-pre-key</code>: Pré-chaves de estabelecimento inicial.</li>
+        <li data-i18n="cache.whyLi1"><code>session</code>: Sessão Double Ratchet para cada contato ou dispositivo vinculado.</li>
+        <li data-i18n="cache.whyLi2"><code>sender-key</code>: Chaves de remetente para envio eficiente em grupos.</li>
+        <li data-i18n="cache.whyLi3"><code>pre-key</code> e <code>signed-pre-key</code>: Pré-chaves de estabelecimento inicial.</li>
       </ul>
-      <p>
+      <p data-i18n="cache.whyP2">
         Em grupos movimentados ou bots com alto volume de mensagens, isso significa <strong>centenas de leituras de arquivos por segundo</strong> (<code>fs.readFile</code> + <code>JSON.parse</code> + decriptação AES). Com o <code>makeCacheableSignalKeyStore</code>, as chaves frequentemente usadas ficam mantidas na memória RAM, resultando em:
       </p>
       <ul>
-        <li>🚀 <strong>Latência de leitura quase nula</strong> (~0.001ms em RAM vs. ~2-15ms em disco/banco).</li>
-        <li>📉 <strong>Redução de 95%+ em operações de disco (I/O)</strong>.</li>
-        <li>⚡ <strong>Menor consumo de CPU</strong>, evitando parsing e decriptação repetitivos.</li>
+        <li><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> <span data-i18n="cache.ben1"><strong>Latência de leitura quase nula</strong> (~0.001ms em RAM vs. ~2-15ms em disco/banco).</span></li>
+        <li><svg class="icon icon-success" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg> <span data-i18n="cache.ben2"><strong>Redução de 95%+ em operações de disco (I/O)</strong>.</span></li>
+        <li><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg> <span data-i18n="cache.ben3"><strong>Menor consumo de CPU</strong>, evitando parsing e decriptação repetitivos.</span></li>
       </ul>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>Como Utilizar (Uso Recomendado)</h2>
-      <p>
+      <h2 data-i18n="cache.howTitle">Como Utilizar (Uso Recomendado)</h2>
+      <p data-i18n="cache.howP">
         Basta envolver o objeto <code>auth.keys</code> retornado por <code>useSecureAuthState</code> na função <code>makeCacheableSignalKeyStore</code>:
       </p>
 
@@ -95,7 +104,7 @@ async function startBot() {
   const sock = makeWASocket({
     auth: {
       creds: auth.creds,
-      keys: makeCacheableSignalKeyStore(auth.keys), // ⚡ Cache ativo!
+      keys: makeCacheableSignalKeyStore(auth.keys), // Cache ativo!
       saveCreds: auth.saveCreds
     },
     printQRInTerminal: true
@@ -103,7 +112,7 @@ async function startBot() {
 
   sock.on('connection.update', ({ connection }) => {
     if (connection === 'open') {
-      console.log('✅ Conectado com cache de chaves ativo!')
+      console.log('Conectado com cache de chaves ativo!')
     }
   })
 
@@ -114,20 +123,20 @@ startBot()</code></pre>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>Opções Avançadas e Customização ⚙️</h2>
-      <p>
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> <span data-i18n="cache.advTitle">Opções Avançadas e Customização</span></h2>
+      <p data-i18n="cache.advP">
         O <code>makeCacheableSignalKeyStore</code> possui um algoritmo de gerenciamento <strong>LRU (Least Recently Used)</strong> nativo para evitar consumo excessivo de memória, além de permitir parametrização e uso de caches externos:
       </p>
 
-      <h3>1. Limite de Chaves (LRU) e TTL</h3>
-      <p>Configure a quantidade máxima de itens em memória e um tempo de vida opcional:</p>
+      <h3 data-i18n="cache.lruTitle">1. Limite de Chaves (LRU) e TTL</h3>
+      <p data-i18n="cache.lruP">Configure a quantidade máxima de itens em memória e um tempo de vida opcional:</p>
       <pre><code>const cachedKeys = makeCacheableSignalKeyStore(auth.keys, {
   maxKeys: 15000,           // Mantém até 15.000 chaves quentes na RAM (Padrão: 10.000)
   ttlMs: 12 * 60 * 60 * 1000 // Opcional: expira itens após 12 horas
 })</code></pre>
 
-      <h3>2. Usando com NodeCache ou Map Customizado</h3>
-      <p>Você pode passar uma instância de <code>NodeCache</code> ou um <code>Map</code> personalizado:</p>
+      <h3 data-i18n="cache.customTitle">2. Usando com NodeCache ou Map Customizado</h3>
+      <p data-i18n="cache.customP">Você pode passar uma instância de <code>NodeCache</code> ou um <code>Map</code> personalizado:</p>
       <pre><code>import NodeCache from 'node-cache'
 
 // Usando com node-cache
@@ -140,42 +149,42 @@ const mapKeys = makeCacheableSignalKeyStore(auth.keys, customMap)</code></pre>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>Comparativo de Performance 📊</h2>
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> <span data-i18n="cache.perfTitle">Comparativo de Performance</span></h2>
       <table>
         <thead>
           <tr>
-            <th>Cenário</th>
-            <th>Sem Cache (Disco Direto)</th>
-            <th>Com makeCacheableSignalKeyStore</th>
+            <th data-i18n="cache.th1">Cenário</th>
+            <th data-i18n="cache.th2">Sem Cache (Disco Direto)</th>
+            <th data-i18n="cache.th3">Com makeCacheableSignalKeyStore</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>Operações de E/S por mensagem</strong></td>
-            <td>1 a 5 leituras de arquivos por envio</td>
-            <td><strong>Zero I/O</strong> (após aquecimento)</td>
+            <td><strong data-i18n="cache.r1c1">Operações de E/S por mensagem</strong></td>
+            <td data-i18n="cache.r1c2">1 a 5 leituras de arquivos por envio</td>
+            <td><strong data-i18n="cache.r1c3">Zero I/O</strong> <span data-i18n="cache.r1c3b">(após aquecimento)</span></td>
           </tr>
           <tr>
-            <td><strong>Tempo de resolução de sessão</strong></td>
-            <td>~3ms a 18ms (depende do disco/SSD)</td>
-            <td><strong>~0.002ms</strong> (acesso direto a Map)</td>
+            <td><strong data-i18n="cache.r2c1">Tempo de resolução de sessão</strong></td>
+            <td data-i18n="cache.r2c2">~3ms a 18ms (depende do disco/SSD)</td>
+            <td><strong>~0.002ms</strong> <span data-i18n="cache.r2c3b">(acesso direto a Map)</span></td>
           </tr>
           <tr>
-            <td><strong>Comportamento em Grupos Grandes</strong></td>
-            <td>Gargalo em rajadas de mensagens</td>
-            <td><strong>Fluxo contínuo sem travamentos</strong></td>
+            <td><strong data-i18n="cache.r3c1">Comportamento em Grupos Grandes</strong></td>
+            <td data-i18n="cache.r3c2">Gargalo em rajadas de mensagens</td>
+            <td><strong data-i18n="cache.r3c3">Fluxo contínuo sem travamentos</strong></td>
           </tr>
           <tr>
-            <td><strong>Sincronização de Estado</strong></td>
-            <td>Persistência direta</td>
-            <td><strong>Persistência assíncrona garantida</strong></td>
+            <td><strong data-i18n="cache.r4c1">Sincronização de Estado</strong></td>
+            <td data-i18n="cache.r4c2">Persistência direta</td>
+            <td><strong data-i18n="cache.r4c3">Persistência assíncrona garantida</strong></td>
           </tr>
         </tbody>
       </table>
 
       <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 30px 0;">
 
-      <h2>Exemplo em JavaScript Puro (CommonJS)</h2>
+      <h2 data-i18n="cache.cjsTitle">Exemplo em JavaScript Puro (CommonJS)</h2>
       <pre><code>const { default: makeWASocket, useSecureAuthState, makeCacheableSignalKeyStore } = require('@cdteam/cdwa')
 
 async function run() {
@@ -196,8 +205,8 @@ run()</code></pre>
     </main>
 
     <footer>
-      <p>Documentação gerada para GitHub Pages • Licença MIT</p>
-      <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);">
+      <p data-i18n="footer.mit">Documentação gerada para GitHub Pages • Licença MIT</p>
+      <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);" data-i18n="footer.disclaimerShort">
         O CDWA é um projeto independente e não possui afiliação oficial com o WhatsApp LLC ou Meta Platforms, Inc.
       </p>
     </footer>

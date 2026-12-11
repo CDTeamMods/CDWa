@@ -723,10 +723,8 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
     // Aguarda handleIncomingMessage enfileirar e iniciar o fetch
     await new Promise((r) => setTimeout(r, 30))
     expect(gatedFetch).toHaveBeenCalledTimes(1)
-    // Apenas <ack> foi enviado; <receipt type="peer_msg"> NÃO foi enviado antes do download terminar
-    expect(sent).toEqual([
-      { tag: 'ack', attrs: { id: 'PEER-CDN-OK', to: myPhoneJid, class: 'message' } },
-    ])
+    // Nem <ack> nem <receipt type="peer_msg"> são enviados antes do download terminar
+    expect(sent).toEqual([])
 
     // Libera download e aguarda evento de histórico
     releaseDownload()
@@ -738,7 +736,7 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
       { tag: 'receipt', attrs: { id: 'PEER-CDN-OK', to: myPhoneJid, type: 'peer_msg' } },
     ])
 
-    // 2. Falha permanente (erro determinístico de HMAC): envia <ack>, emite 'error' e NÃO envia <receipt type="peer_msg">
+    // 2. Falha permanente (erro determinístico de HMAC): emite 'error' e NÃO envia <ack> nem <receipt type="peer_msg">
     const tampered = new Uint8Array(encryptedHist.ciphertext)
     tampered[0] = tampered[0]! ^ 0xff
     const badFetch = vi.fn(async () => ({
@@ -776,10 +774,8 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
     const err = await errorPromise
     expect(err.message).toContain('Media HMAC verification failed')
 
-    // Apenas <ack> foi enviado para PEER-CDN-FAIL; nenhum <receipt type="peer_msg">
-    expect(sent.slice(2)).toEqual([
-      { tag: 'ack', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, class: 'message' } },
-    ])
+    // Nem <ack> nem <receipt type="peer_msg"> foram enviados para PEER-CDN-FAIL
+    expect(sent.slice(2)).toEqual([])
 
     // Como NÃO foi marcado como processado após falha, reentrega posterior com CDN saudável deve processar e enviar <receipt type="peer_msg">
     const okFetch = vi.fn(async () => ({
@@ -800,7 +796,7 @@ describe('Stanza <ack> & Delivery <receipt> Handling', () => {
     const retryEv = await retryHistPromise
     expect(retryEv.messages[0]!.key.id).toBe('HS-DEFERRED-1')
 
-    expect(sent.slice(3)).toEqual([
+    expect(sent.slice(2)).toEqual([
       { tag: 'ack', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, class: 'message' } },
       { tag: 'receipt', attrs: { id: 'PEER-CDN-FAIL', to: myPhoneJid, type: 'peer_msg' } },
     ])

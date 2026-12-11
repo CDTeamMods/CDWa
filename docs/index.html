@@ -5,111 +5,120 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CDWA - Documentação Oficial</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <!-- Sidebar -->
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link active">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link active" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <!-- Main Wrapper -->
   <div class="main-wrapper">
     <header class="header">
-      <a href="https://github.com/WhiskeySockets/Baileys" target="_blank" rel="noopener">Inspirado no Baileys</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="https://github.com/WhiskeySockets/Baileys" target="_blank" rel="noopener" data-i18n="header.inspired">Inspirado no Baileys</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Documentação Oficial do CDWA 🚀</h1>
-      <p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg> <span data-i18n="index.h1">Documentação Oficial do CDWA</span></h1>
+      <p data-i18n="index.intro">
         O <strong>CDWA</strong> é uma biblioteca moderna, de alta performance e com foco absoluto em <strong>segurança criptográfica</strong> para o protocolo WhatsApp Web Multi-Device, desenhada para Node.js e TypeScript.
       </p>
 
       <div class="callout warning">
-        <div class="callout-title">⚖️ Aviso Legal / Disclaimer</div>
-        O <strong>CDWA</strong> é um projeto independente e de código aberto. <strong>Não somos afiliados, associados, autorizados, endossados ou de qualquer forma oficialmente conectados ao WhatsApp LLC, à Meta Platforms, Inc.</strong> ou a qualquer uma de suas subsidiárias. O nome "WhatsApp", bem como marcas registradas relacionadas, pertencem exclusivamente a seus respectivos titulares.
+        <div class="callout-title"><svg class="icon icon-warning" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> <span data-i18n="index.disclaimerTitle">Aviso Legal / Disclaimer</span></div>
+        <span data-i18n="index.disclaimerBody">O <strong>CDWA</strong> é um projeto independente e de código aberto. <strong>Não somos afiliados, associados, autorizados, endossados ou de qualquer forma oficialmente conectados ao WhatsApp LLC, à Meta Platforms, Inc.</strong> ou a qualquer uma de suas subsidiárias. O nome "WhatsApp", bem como marcas registradas relacionadas, pertencem exclusivamente a seus respectivos titulares.</span>
       </div>
 
       <div class="callout success">
-        <div class="callout-title">Por que o CDWA?</div>
-        Reconstruído desde a base para resolver os problemas históricos do Baileys: credenciais em texto plano no disco, vazamentos de memória e tipagem frágil.
+        <div class="callout-title" data-i18n="index.whyTitle">Por que o CDWA?</div>
+        <span data-i18n="index.whyBody">Reconstruído desde a base para resolver os problemas históricos do Baileys: credenciais em texto plano no disco, vazamentos de memória e tipagem frágil.</span>
       </div>
 
-      <h2>Diferenciais em Relação ao Baileys Tradicional</h2>
+      <h2 data-i18n="index.diffTitle">Diferenciais em Relação ao Baileys Tradicional</h2>
       <table>
         <thead>
           <tr>
-            <th>Recurso</th>
-            <th>Baileys Clássico</th>
+            <th data-i18n="index.thFeature">Recurso</th>
+            <th data-i18n="index.thBaileys">Baileys Clássico</th>
             <th>CDWA</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>Armazenamento de Sessão</strong></td>
-            <td>JSONs desprotegidos em texto plano</td>
-            <td><strong>Criptografia At-Rest com AES-256-GCM</strong></td>
+            <td><strong data-i18n="index.row1Col1">Armazenamento de Sessão</strong></td>
+            <td data-i18n="index.row1Col2">JSONs desprotegidos em texto plano</td>
+            <td><strong data-i18n="index.row1Col3">Criptografia At-Rest com AES-256-GCM</strong></td>
           </tr>
           <tr>
-            <td><strong>Primitivas Criptográficas</strong></td>
-            <td>Bibliotecas legadas heterogêneas</td>
-            <td><strong>@noble/curves (RFC 7748) auditado</strong></td>
+            <td><strong data-i18n="index.row2Col1">Primitivas Criptográficas</strong></td>
+            <td data-i18n="index.row2Col2">Bibliotecas legadas heterogêneas</td>
+            <td><strong data-i18n="index.row2Col3">@noble/curves (RFC 7748) auditado</strong></td>
           </tr>
           <tr>
             <td><strong>TypeScript</strong></td>
-            <td>Histórico com muitos tipos <code>any</code></td>
-            <td><strong>Modo Estrito (Strict Mode) 100%</strong></td>
+            <td data-i18n="index.row3Col2">Histórico com muitos tipos <code>any</code></td>
+            <td><strong data-i18n="index.row3Col3">Modo Estrito (Strict Mode) 100%</strong></td>
           </tr>
           <tr>
-            <td><strong>Compatibilidade</strong></td>
-            <td>CommonJS predominante</td>
-            <td><strong>Dual Export (ESM nativo + CJS)</strong></td>
+            <td><strong data-i18n="index.row4Col1">Compatibilidade</strong></td>
+            <td data-i18n="index.row4Col2">CommonJS predominante</td>
+            <td><strong data-i18n="index.row4Col3">Dual Export (ESM nativo + CJS)</strong></td>
           </tr>
         </tbody>
       </table>
 
-      <h2>Navegação Rápida</h2>
+      <h2 data-i18n="index.quickNavTitle">Navegação Rápida</h2>
       <ul>
-        <li><a href="getting-started.html"><strong>Início Rápido</strong></a>: Instalação e seu primeiro bot conectado em 2 minutos.</li>
-        <li><a href="authentication.html"><strong>Autenticação, QR Code & Pareamento por Telefone</strong></a>: Como conectar via QR Code ou código de 8 dígitos.</li>
-        <li><a href="cache-store.html"><strong>Cache de Chaves (E/S)</strong></a>: Redução drástica de I/O em disco.</li>
-        <li><a href="safety.html"><strong>Segurança</strong></a>: Fila anti-flood com simulação de digitação humana e blue ticks.</li>
-        <li><a href="architecture.html"><strong>Arquitetura & Segurança</strong></a>: Detalhes do Noise Protocol Handshake e criptografia ponta a ponta.</li>
-        <li><a href="sending-messages.html"><strong>Envio de Mensagens</strong></a>: Como enviar textos, fotos, vídeos, notas de voz, GPS e contatos.</li>
-        <li><a href="events.html"><strong>Manipulação de Eventos</strong></a>: Tratamento de status de conexão, reconexão e mensagens.</li>
+        <li data-i18n="index.nav1"><a href="getting-started.html"><strong>Início Rápido</strong></a>: Instalação e seu primeiro bot conectado em 2 minutos.</li>
+        <li data-i18n="index.nav2"><a href="authentication.html"><strong>Autenticação, QR Code & Pareamento por Telefone</strong></a>: Como conectar via QR Code ou código de 8 dígitos.</li>
+        <li data-i18n="index.nav3"><a href="cache-store.html"><strong>Cache de Chaves (E/S)</strong></a>: Redução drástica de I/O em disco.</li>
+        <li data-i18n="index.nav4"><a href="safety.html"><strong>Segurança</strong></a>: Fila anti-flood com simulação de digitação humana e blue ticks.</li>
+        <li data-i18n="index.nav5"><a href="architecture.html"><strong>Arquitetura & Segurança</strong></a>: Detalhes do Noise Protocol Handshake e criptografia ponta a ponta.</li>
+        <li data-i18n="index.nav6"><a href="sending-messages.html"><strong>Envio de Mensagens</strong></a>: Como enviar textos, fotos, vídeos, notas de voz, GPS e contatos.</li>
+        <li data-i18n="index.nav7"><a href="events.html"><strong>Manipulação de Eventos</strong></a>: Tratamento de status de conexão, reconexão e mensagens.</li>
       </ul>
     </main>
 
     <footer>
-      <p>Documentação gerada para GitHub Pages • Licença MIT</p>
-      <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);">
+      <p data-i18n="footer.mit">Documentação gerada para GitHub Pages • Licença MIT</p>
+      <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);" data-i18n="footer.disclaimer">
         O CDWA é um projeto independente e de código aberto, não sendo afiliado nem endossado pelo WhatsApp LLC ou Meta Platforms, Inc.
       </p>
     </footer>

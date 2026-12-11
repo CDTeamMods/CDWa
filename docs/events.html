@@ -5,69 +5,78 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Eventos & Conexão - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <span>🚀 CDWA</span>
-      <span class="brand-badge">v0.3.2</span>
+      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <span>CDWA</span>
+      <span class="brand-badge">v0.3.3</span>
     </a>
 
-    <div class="nav-title">Primeiros Passos</div>
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="index.html" class="nav-link">Visão Geral</a></li>
-      <li class="nav-item"><a href="getting-started.html" class="nav-link">Início Rápido</a></li>
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
     </ul>
 
-    <div class="nav-title">Autenticação</div>
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="authentication.html" class="nav-link">Autenticação & Conexão</a></li>
-      <li class="nav-item"><a href="cache-store.html" class="nav-link">Cache em Memória (E/S)</a></li>
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
     </ul>
 
-    <div class="nav-title">Conceitos Centrais</div>
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="architecture.html" class="nav-link">Arquitetura & Segurança</a></li>
-      <li class="nav-item"><a href="safety.html" class="nav-link">Segurança</a></li>
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
     </ul>
 
-    <div class="nav-title">Desenvolvimento</div>
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
-      <li class="nav-item"><a href="sending-messages.html" class="nav-link">Envio de Mensagens</a></li>
-      <li class="nav-item"><a href="events.html" class="nav-link active">Eventos & Conexão</a></li>
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link active" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
 
   <div class="main-wrapper">
     <header class="header">
-      <a href="index.html">← Voltar para Início</a>
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
       <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
     </header>
 
     <main class="content">
-      <h1>Eventos & Ciclo de Vida 📡</h1>
-      <p>O cliente CDWA emite eventos tipados para que sua aplicação reaja a mudanças de conexão e mensagens.</p>
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg> <span data-i18n="ev.h1">Eventos & Ciclo de Vida</span></h1>
+      <p data-i18n="ev.intro">O cliente CDWA emite eventos tipados para que sua aplicação reaja a mudanças de conexão e mensagens.</p>
 
       <h2>1. connection.update</h2>
-      <p>Disparado sempre que o estado da conexão muda, um QR Code é emitido ou ocorre uma desconexão.</p>
+      <p data-i18n="ev.s1p">Disparado sempre que o estado da conexão muda, um QR Code é emitido ou ocorre uma desconexão.</p>
       <pre><code>sock.on('connection.update', (update) => {
   const { connection, lastDisconnect, qr, isNewLogin } = update
 
   if (qr) {
-    console.log('📌 Novo QR Code disponível:', qr)
+    console.log('Novo QR Code disponível:', qr)
   }
 
   if (connection === 'open') {
-    console.log('🟢 Bot online e conectado com sucesso!')
+    console.log('Bot online e conectado com sucesso!')
   }
 
   if (connection === 'close') {
-    console.log('🔴 Conexão finalizada:', lastDisconnect?.error?.message)
+    console.log('Conexão finalizada:', lastDisconnect?.error?.message)
   }
 })</code></pre>
 
-      <h2>Inspecionando Erros de Desconexão 🔍</h2>
-      <p>
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> <span data-i18n="ev.discTitle">Inspecionando Erros de Desconexão</span></h2>
+      <p data-i18n="ev.discP">
         O CDWA fornece a classe <code>DisconnectError</code> e funções auxiliares (<code>shouldReconnect</code>, <code>isLoggedOut</code>, <code>getDisconnectStatusCode</code>) para inspecionar com precisão o motivo de uma queda e decidir se deve reconectar:
       </p>
 
@@ -101,63 +110,63 @@ sock.on('connection.update', async ({ connection, lastDisconnect }) => {
       console.log('Tentando reconectar aos servidores do WhatsApp...')
       await sock.connect()
     } else if (isLoggedOut(error)) {
-      console.log('❌ O usuário desvinculou o aparelho pelo WhatsApp no celular. Novo QR Code necessário.')
+      console.log('O usuário desvinculou o aparelho pelo WhatsApp no celular. Novo QR Code necessário.')
     }
   }
 })</code></pre>
 
-      <h3>Tabela de Códigos de Desconexão (DisconnectReason)</h3>
+      <h3 data-i18n="ev.tableTitle">Tabela de Códigos de Desconexão (DisconnectReason)</h3>
       <table>
         <thead>
           <tr>
             <th>Status</th>
-            <th>Constante</th>
-            <th>Significado</th>
-            <th>Reconectar?</th>
+            <th data-i18n="ev.thConst">Constante</th>
+            <th data-i18n="ev.thMeaning">Significado</th>
+            <th data-i18n="ev.thReconn">Reconectar?</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td><code>401</code></td>
             <td><code>DisconnectReason.loggedOut</code></td>
-            <td>Sessão desvinculada ou encerrada pelo celular</td>
-            <td>❌ Não (Requer novo QR)</td>
+            <td data-i18n="ev.r401">Sessão desvinculada ou encerrada pelo celular</td>
+            <td><svg class="icon icon-danger" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> <span data-i18n="ev.noQr">Não (Requer novo QR)</span></td>
           </tr>
           <tr>
             <td><code>403</code></td>
             <td><code>DisconnectReason.forbidden</code></td>
-            <td>Acesso bloqueado ou conta restrita</td>
-            <td>❌ Não</td>
+            <td data-i18n="ev.r403">Acesso bloqueado ou conta restrita</td>
+            <td><svg class="icon icon-danger" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> <span data-i18n="ev.no">Não</span></td>
           </tr>
           <tr>
             <td><code>408</code></td>
             <td><code>DisconnectReason.timedOut</code> / <code>connectionLost</code></td>
-            <td>Timeout ou perda de ping/pong de rede</td>
-            <td>✅ Sim</td>
+            <td data-i18n="ev.r408">Timeout ou perda de ping/pong de rede</td>
+            <td><svg class="icon icon-success" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> <span data-i18n="ev.yes">Sim</span></td>
           </tr>
           <tr>
             <td><code>428</code></td>
             <td><code>DisconnectReason.connectionClosed</code></td>
-            <td>Socket encerrado normalmente pelo servidor</td>
-            <td>✅ Sim</td>
+            <td data-i18n="ev.r428">Socket encerrado normalmente pelo servidor</td>
+            <td><svg class="icon icon-success" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> <span data-i18n="ev.yes">Sim</span></td>
           </tr>
           <tr>
             <td><code>440</code></td>
             <td><code>DisconnectReason.connectionReplaced</code></td>
-            <td>Conexão sobreposta por outra sessão aberta</td>
-            <td>❌ Não</td>
+            <td data-i18n="ev.r440">Conexão sobreposta por outra sessão aberta</td>
+            <td><svg class="icon icon-danger" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> <span data-i18n="ev.no">Não</span></td>
           </tr>
           <tr>
             <td><code>515</code></td>
             <td><code>DisconnectReason.restartRequired</code></td>
-            <td>Reinício solicitado pelo WhatsApp para sincronizar</td>
-            <td>✅ Sim</td>
+            <td data-i18n="ev.r515">Reinício solicitado pelo WhatsApp para sincronizar</td>
+            <td><svg class="icon icon-success" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> <span data-i18n="ev.yes">Sim</span></td>
           </tr>
         </tbody>
       </table>
 
       <h2>2. messages.upsert</h2>
-      <p>
+      <p data-i18n="ev.s2p">
         Disparado sempre que uma mensagem é recebida. O CDWA descriptografa automaticamente stanzas <code>&lt;message&gt;</code> cifradas com Signal Protocol (<code>pkmsg</code> X3DH, <code>msg</code> Double Ratchet e <code>skmsg</code> Sender Keys de grupos), decodifica o Protobuf <code>Message</code> e entrega um payload estruturado <code>{ messages, type: 'notify' | 'append' }</code>:
       </p>
       <pre><code>import makeWASocket, { MessageStubType, normalizeMessageContent } from '@cdteam/cdwa'
@@ -165,19 +174,19 @@ sock.on('connection.update', async ({ connection, lastDisconnect }) => {
 sock.on('messages.upsert', ({ messages, type }) => {
   for (const msg of messages) {
     if (msg.messageStubType === MessageStubType.CIPHERTEXT) {
-      console.warn('⚠️ Falha ao descriptografar:', msg.messageStubParameters)
+      console.warn('Falha ao descriptografar:', msg.messageStubParameters)
       continue
     }
 
     const content = normalizeMessageContent(msg.message)
     const text = content?.conversation || content?.extendedTextMessage?.text
 
-    console.log(`[${type}] 📩 ${msg.pushName || msg.key.remoteJid}:`, text)
+    console.log(`[${type}] ${msg.pushName || msg.key.remoteJid}:`, text)
   }
 })</code></pre>
 
-      <h3>Download e Decriptação de Mídias Recebidas 📥</h3>
-      <p>
+      <h3><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> <span data-i18n="ev.dlTitle">Download e Decriptação de Mídias Recebidas</span></h3>
+      <p data-i18n="ev.dlP">
         Para baixar e descriptografar imagens, vídeos, áudios, documentos ou figurinhas recebidas (com verificação automática de HMAC-SHA256, SHA-256 e AES-256-CBC), utilize <code>downloadMediaMessage</code> ou <code>downloadContentFromMessage</code>. Ambas aceitam opções opcionais de resiliência (<code>maxRetries</code>, <code>retryDelayMs</code>, <code>mediaConn</code> e <code>refreshMediaConn</code>) para retry com backoff exponencial e fallback entre hosts da CDN:
       </p>
       <pre><code>import {
@@ -201,37 +210,43 @@ if (msg.message?.audioStickerMessage) {
 }</code></pre>
 
       <h2>3. creds.update</h2>
-      <p>
+      <p data-i18n="ev.s3p1">
         Disparado sempre que as credenciais da sessão são atualizadas — por exemplo, quando o servidor confirma o pareamento (<code>pair-success</code>, atualizando <code>creds.me</code> e <code>creds.registered = true</code>), quando um código de 8 dígitos é gerado em <code>sock.requestPairingCode()</code> ou quando <code>sock.updateCreds()</code> é invocado.
       </p>
-      <p>
+      <p data-i18n="ev.s3p2">
         Se você utiliza <code>useSecureAuthState()</code>, as credenciais já são persistidas em disco automaticamente antes da emissão do evento; para armazenamentos customizados (ex: banco de dados), use o listener abaixo:
       </p>
       <pre><code>sock.on('creds.update', async (update) => {
-  console.log('🔑 Credenciais atualizadas:', update)
+  console.log('Credenciais atualizadas:', update)
   // Exemplo caso utilize um adaptador de banco de dados próprio:
   // await meuBanco.salvarCredenciais(auth.creds)
 })</code></pre>
 
-      <h2>4. Gestão de PreKeys, Repositório Signal e Mapeamento LID 🔄</h2>
-      <p>
-        O cliente expõe <code>sock.uploadPreKeys(count)</code>, <code>sock.uploadPreKeysToServerIfRequired()</code>, <code>sock.signalRepository</code> (com <code>jidToSignalProtocolAddress</code>, <code>deleteSession</code> e <code>lidMapping</code>) e o evento <code>'lid-mapping.update'</code> para recuperação de sessões Signal corrompidas e resolução <code>LID ↔ PN</code>:
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> <span data-i18n="ev.s4">4. Gestão de PreKeys, Retry (<code>getMessage</code>), Repositório Signal e Mapeamento LID</span></h2>
+      <p data-i18n="ev.s4p">
+        O cliente repõe PreKeys automaticamente ao receber <code>&lt;notification type="encrypt"&gt;</code>, faz fallback de sessão <code>PN ↔ LID</code> na decriptação e reenvia mensagens quando o destinatário devolve <code>&lt;receipt type="retry"&gt;</code> (basta fornecer <code>getMessage</code> no <code>makeWASocket</code>). Também expõe <code>sock.uploadPreKeys(count)</code>, <code>sock.signalRepository</code> e o evento <code>'lid-mapping.update'</code>:
       </p>
-      <pre><code>// Repor 30 novas PreKeys no servidor WhatsApp (ex.: após erro Invalid PreKey ID)
+      <pre><code>// Fornecer getMessage para reenvio automático em &lt;receipt type="retry"&gt;
+const sock = makeWASocket({
+  auth,
+  getMessage: async (key) => await meuBanco.buscarMensagem(key),
+})
+
+// Repor 30 novas PreKeys manualmente no servidor WhatsApp
 await sock.uploadPreKeys(30)
 
-// Resolver PN <-> LID e purgar sessões corrompidas (Bad MAC)
+// Resolver PN &lt;-&gt; LID e purgar sessões corrompidas (Bad MAC)
 const pn = await sock.signalRepository?.lidMapping.getPNForLID('1234567890@lid')
 await sock.signalRepository?.deleteSession(['1234567890@lid', pn!])
 
-// Ouvir novos mapeamentos LID <-> PN descobertos automaticamente
-sock.on('lid-mapping.update', ({ lid, pn }) => {
-  console.log(`🔗 Novo mapeamento LID: ${lid} <-> ${pn}`)
+// Ouvir novos mapeamentos LID &lt;-&gt; PN descobertos automaticamente
+sock.on('lid-mapping.update', ({ lid, pn }) =&gt; {
+  console.log(`Novo mapeamento LID: ${lid} &lt;-&gt; ${pn}`)
 })</code></pre>
 
-      <h2>5. Consultas de Conta, Grupos e Histórico Sob Demanda 🔍</h2>
-      <p>
-        O cliente fornece métodos assíncronos de consulta direta ao protocolo WhatsApp Web Multi-Device (<code>usync</code>, <code>w:profile:picture</code>, <code>w:g2</code> e <code>HISTORY_SYNC_ON_DEMAND</code>):
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> <span data-i18n="ev.s5">5. Consultas de Conta, Grupos, App State e Histórico Sob Demanda</span></h2>
+      <p data-i18n="ev.s5p">
+        O cliente fornece métodos assíncronos de consulta direta ao protocolo WhatsApp Web Multi-Device (<code>usync</code>, <code>w:profile:picture</code>, <code>w:g2</code>, <code>w:sync:app:state</code>, <code>PLACEHOLDER_MESSAGE_RESEND</code> e <code>HISTORY_SYNC_ON_DEMAND</code>). Além disso, mensagens recebidas com <code>&lt;unavailable&gt;</code> disparam <code>requestPlaceholderResend()</code> automaticamente, e notificações <code>server_sync</code> / <code>APP_STATE_SYNC_KEY_SHARE</code> sincronizam contatos da agenda e estados de chats (fixados, arquivados, silenciados):
       </p>
       <pre><code>// 1. Verificar se um número existe no WhatsApp e obter o JID oficial
 const [check] = await sock.onWhatsApp('5511999999999')
@@ -255,13 +270,23 @@ const reqId = await sock.fetchMessageHistory(
   50,
   { remoteJid: '5511999999999@s.whatsapp.net', id: 'MSG_MAIS_ANTIGA', fromMe: false },
   1733000000
-)</code></pre>
+)
 
-      <h2>6. Eventos Completos de Sincronização (Histórico, Presença, Contatos, Chats e Grupos) 🔄</h2>
-      <p>
+// 7. Solicitar manualmente o reenvio de uma mensagem indisponível (&lt;unavailable&gt;)
+await sock.requestPlaceholderResend({
+  remoteJid: '5511999999999@s.whatsapp.net',
+  id: 'MSG_INDISPONIVEL_ID',
+  fromMe: false,
+})
+
+// 8. Ressincronizar App State (contatos da agenda, chats fixados/arquivados/silenciados)
+await sock.resyncAppState() // ou coleções específicas: ['regular_high', 'critical_block']</code></pre>
+
+      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> <span data-i18n="ev.s6">6. Eventos Completos de Sincronização (Histórico, Presença, Contatos, Chats e Grupos)</span></h2>
+      <p data-i18n="ev.s6p1">
         Todos os eventos abaixo podem ser assinados tanto por <code>sock.on(...)</code> quanto por <code>sock.ev.on(...)</code> (alias de compatibilidade):
       </p>
-      <p>
+      <p data-i18n="ev.s6p2">
         Os chunks de <code>HistorySync</code> são baixados da CDN com <strong>retry/backoff exponencial e fallback automático via <code>media_conn</code></strong> (enviando <code>&lt;receipt type="peer_msg"&gt;</code> apenas após a conclusão do download) e processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code> (sem duplicar mensagens dentro de <code>chat.messages</code> — todas vêm em <code>event.messages</code>), e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> em conversas diretas e <code>key.participantAlt</code> em grupos (<code>@g.us</code>). O campo <code>isLatest: true</code> é emitido apenas ao concluir a fase final configurada (<code>FULL</code> quando <code>syncFullHistory: true</code>, ou <code>RECENT</code> por padrão).
       </p>
       <pre><code>import makeWASocket, { HistorySyncType } from '@cdteam/cdwa'
@@ -274,15 +299,15 @@ const sock = makeWASocket({
 
 // Histórico inicial, recente ou sob demanda (chats, contatos e mensagens)
 sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progress, isLatest }) => {
-  console.log(`📚 Histórico [${syncType}] (${progress}%, isLatest=${Boolean(isLatest)}): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
+  console.log(`Histórico [${syncType}] (${progress}%, isLatest=${Boolean(isLatest)}): ${chats.length} chats, ${contacts.length} contatos, ${messages.length} msgs`)
   for (const chat of chats) {
     if (chat.pnJid || chat.lidJid) {
-      console.log(`💬 Chat ${chat.id} (pnJid=${chat.pnJid}, lidJid=${chat.lidJid})`)
+      console.log(`Chat ${chat.id} (pnJid=${chat.pnJid}, lidJid=${chat.lidJid})`)
     }
   }
   for (const msg of messages) {
     if (msg.key.remoteJidAlt || msg.key.participantAlt) {
-      console.log(`🔗 Msg ${msg.key.id}: alt=${msg.key.remoteJidAlt ?? msg.key.participantAlt}`)
+      console.log(`Msg ${msg.key.id}: alt=${msg.key.remoteJidAlt ?? msg.key.participantAlt}`)
     }
   }
 })
@@ -290,35 +315,38 @@ sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progres
 // Edições de mensagem e recibos de entrega/leitura/reprodução
 sock.on('messages.update', (updates) => {
   for (const { key, update } of updates) {
-    console.log('✏️/✓✓ Atualização:', key.id, update.status, update.message)
+    console.log('Atualização:', key.id, update.status, update.message)
   }
 })
 
 // Mensagens apagadas para todos ou limpeza de chat
 sock.on('messages.delete', (event) => {
-  console.log('🗑️ Mensagem(ns) excluída(s):', event)
+  console.log('Mensagem(ns) excluída(s):', event)
 })
 
 // Digitando, gravando áudio, online/offline
 sock.on('presence.update', ({ id, presences }) => {
-  console.log('👀 Presença:', id, presences)
+  console.log('Presença:', id, presences)
 })
 
 // Contatos, conversas e grupos em tempo real
-sock.on('contacts.upsert', (contacts) => console.log('👤 Novos contatos:', contacts.length))
-sock.on('contacts.update', (updates) => console.log('👤 Contatos atualizados:', updates.length))
-sock.on('chats.upsert', (chats) => console.log('💬 Novos chats:', chats.length))
-sock.on('chats.update', (updates) => console.log('💬 Chats atualizados:', updates.length))
-sock.on('chats.delete', (chatIds) => console.log('🗑️ Chats removidos:', chatIds))
-sock.on('groups.upsert', (groups) => console.log('👥 Novos grupos:', groups.length))
-sock.on('groups.update', (updates) => console.log('👥 Grupos atualizados:', updates))
+sock.on('contacts.upsert', (contacts) => console.log('Novos contatos:', contacts.length))
+sock.on('contacts.update', (updates) => console.log('Contatos atualizados:', updates.length))
+sock.on('chats.upsert', (chats) => console.log('Novos chats:', chats.length))
+sock.on('chats.update', (updates) => console.log('Chats atualizados:', updates.length))
+sock.on('chats.delete', (chatIds) => console.log('Chats removidos:', chatIds))
+sock.on('groups.upsert', (groups) => console.log('Novos grupos:', groups.length))
+sock.on('groups.update', (updates) => console.log('Grupos atualizados:', updates))
 sock.on('group-participants.update', ({ id, action, participants }) => {
-  console.log(`👥 Grupo ${id}: ${action}`, participants)
+  console.log(`Grupo ${id} (${action}):`, participants)
 })</code></pre>
     </main>
 
     <footer>
-      Documentação gerada para GitHub Pages • Licença MIT
+      <p data-i18n="footer.mit">Documentação gerada para GitHub Pages • Licença MIT</p>
+      <p style="margin-top: 8px; font-size: 0.8rem; color: var(--text-muted);" data-i18n="footer.disclaimerShort">
+        O CDWA é um projeto independente e não possui afiliação oficial com o WhatsApp LLC ou Meta Platforms, Inc.
+      </p>
     </footer>
   </div>
 </body>
