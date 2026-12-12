@@ -111,12 +111,20 @@ export const MEDIA_PATH_MAP: Record<MediaType, string> = {
   document: '/mms/document',
 }
 
+function trimTrailingChar(value: string, char: string): string {
+  let end = value.length
+  while (end > 0 && value[end - 1] === char) {
+    end--
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 function encodeBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes)
+  const base64 = Buffer.from(bytes)
     .toString('base64')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
-    .replace(/=+$/g, '')
+  return trimTrailingChar(base64, '=')
 }
 
 /**
@@ -450,10 +458,11 @@ function buildDownloadCandidateUrls(
       for (const host of mediaConn.hosts) {
         const hostname = host.hostname?.trim()
         if (!hostname) continue
+        const trimmedHost = trimTrailingChar(hostname, '/')
         const base =
-          hostname.startsWith('http://') || hostname.startsWith('https://')
-            ? hostname.replace(/\/+$/, '')
-            : `https://${hostname.replace(/\/+$/, '')}`
+          trimmedHost.startsWith('http://') || trimmedHost.startsWith('https://')
+            ? trimmedHost
+            : `https://${trimmedHost}`
         addUnique(`${base}${normalizedPath}`)
       }
     }
