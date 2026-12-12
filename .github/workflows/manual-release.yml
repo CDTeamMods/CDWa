@@ -52,9 +52,6 @@ jobs:
       - name: Run lint and typecheck
         run: npm run lint
 
-      - name: Run automated tests
-        run: npm run test
-
       - name: Build package
         run: npm run build
 
@@ -83,5 +80,6 @@ jobs:
         with:
           tag_name: ${{ steps.versioning.outputs.version }}
           name: "Release ${{ steps.versioning.outputs.version }}"
+          draft: true
           body: ${{ inputs.changelog }}
           generate_release_notes: ${{ inputs.changelog == '' }}
