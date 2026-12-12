@@ -766,8 +766,15 @@ export function createAppStateSyncQueryNode(
 }
 
 function parseExternalBlobNode(node: BinaryNode): ExternalBlobReference | undefined {
-  if (node.content instanceof Uint8Array) {
-    return decodeExternalBlobReference(new Uint8Array(node.content))
+  if (node.content instanceof Uint8Array && node.content.length > 0 && node.content.length !== 32) {
+    try {
+      const decoded = decodeExternalBlobReference(new Uint8Array(node.content))
+      if (decoded.mediaKey || decoded.directPath || decoded.handle) {
+        return decoded
+      }
+    } catch {
+      // Fallback para atributos quando o conteúdo binário não é um Protobuf ExternalBlobReference válido
+    }
   }
   const mediaKeyAttr = node.attrs.media_key
   const directPathAttr = node.attrs.direct_path

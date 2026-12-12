@@ -4,7 +4,7 @@ import { inflateSync } from 'zlib'
 import { NoiseHandshake, NoiseCipherState, frameNoisePayload } from '../crypto/noise.js'
 import { BinaryProtocol } from '../binary/index.js'
 import { BrowserProfile } from '../safety/browser.js'
-import { DisconnectError } from './errors.js'
+import { DisconnectError, DisconnectReason } from './errors.js'
 import { DEFAULT_WA_VERSION, buildClientPayload } from './version.js'
 import type {
   SocketConfig,
@@ -39,6 +39,10 @@ export class WhatsAppSocket extends EventEmitter {
   private ws: WebSocket | null = null
   private config: SocketConfig
   private pingInterval: NodeJS.Timeout | null = null
+  private lastPongAt = 0
+  private consecutivePingFailures = 0
+  private pongListener: (() => void) | null = null
+  private pongTargetWs: WebSocket | null = null
   private state: ConnectionState = 'close'
 
   // Noise Handshake & Ciphers
@@ -398,41 +402,116 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Inicia o intervalo de keep-alive (IQ `<ping/>` no protocolo WhatsApp Web + WebSocket Ping)
-   * para manter a conexão aberta e evitar desconexão por inatividade.
+   * Inicia o intervalo de keep-alive (WebSocket Ping/Pong RFC 6455 + IQ `<ping/>` no protocolo WhatsApp Web)
+   * para manter a conexão aberta, detectar conexões zumbis e encerrar o socket em caso de timeout.
    *
    * @internal
    */
   private startKeepAlive(): void {
     this.stopKeepAlive()
-    this.pingInterval = setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        if (this.isHandshakeComplete && this.writeCipher) {
-          this.query(
-            BinaryProtocol.createNode(
-              'iq',
-              {
-                to: 's.whatsapp.net',
-                type: 'get',
-                xmlns: 'w:p',
-                id: `ping-${Date.now()}`,
-              },
-              [BinaryProtocol.createNode('ping')]
-            ),
-            10000
-          ).catch(() => {
-            // Falhas pontuais de ping não devem gerar unhandled rejection
-          })
-        } else {
-          this.ws.ping()
+
+    const ws = this.ws
+    const interval = this.config.keepAliveIntervalMs ?? 30000
+    if (!ws || interval <= 0) {
+      return
+    }
+
+    this.lastPongAt = Date.now()
+    this.consecutivePingFailures = 0
+
+    if (typeof ws.on === 'function') {
+      const onPong = () => {
+        if (this.ws === ws) {
+          this.lastPongAt = Date.now()
         }
       }
-    }, this.config.keepAliveIntervalMs)
+      this.pongListener = onPong
+      this.pongTargetWs = ws
+      ws.on('pong', onPong)
+    }
+
+    const pongTimeoutMs = interval * 2
+
+    this.pingInterval = setInterval(() => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+        return
+      }
+
+      if (Date.now() - this.lastPongAt >= pongTimeoutMs) {
+        this.handleKeepAliveTimeout(ws)
+        return
+      }
+
+      if (typeof ws.ping === 'function') {
+        try {
+          ws.ping()
+        } catch {
+          // Falha síncrona será tratada pela expiração de pong no próximo ciclo
+        }
+      }
+
+      if (this.isHandshakeComplete && this.writeCipher) {
+        this.query(
+          BinaryProtocol.createNode(
+            'iq',
+            {
+              to: 's.whatsapp.net',
+              type: 'get',
+              xmlns: 'w:p',
+              id: `ping-${Date.now()}`,
+            },
+            [BinaryProtocol.createNode('ping')]
+          ),
+          10000
+        )
+          .then(() => {
+            if (this.ws === ws) {
+              this.consecutivePingFailures = 0
+            }
+          })
+          .catch(() => {
+            if (this.ws !== ws || this.state === 'close') {
+              return
+            }
+            this.consecutivePingFailures += 1
+            if (this.consecutivePingFailures >= 2) {
+              this.handleKeepAliveTimeout(ws)
+            }
+          })
+      }
+    }, interval)
     this.pingInterval.unref?.()
   }
 
   /**
-   * Interrompe o timer de keep-alive.
+   * Encerra forçadamente o WebSocket após falha consecutiva de keep-alive ou expiração de `pong`,
+   * disparando `DisconnectReason.connectionLost` para permitir reconexão limpa.
+   *
+   * @internal
+   */
+  private handleKeepAliveTimeout(ws: WebSocket): void {
+    if (this.ws !== ws || this.state === 'close') {
+      return
+    }
+    this.stopKeepAlive()
+    if (typeof ws.removeAllListeners === 'function') {
+      ws.removeAllListeners()
+    }
+    if (typeof ws.on === 'function') {
+      ws.on('error', () => {})
+    }
+    if (typeof ws.terminate === 'function') {
+      try {
+        ws.terminate()
+      } catch {
+        // Ignora erros ao encerrar forçadamente um socket já fechado
+      }
+    }
+    this.disconnect(new DisconnectError(DisconnectReason.connectionLost))
+  }
+
+  /**
+   * Interrompe o timer de keep-alive e remove o listener de `pong`.
    *
    * @internal
    */
@@ -441,6 +520,17 @@ export class WhatsAppSocket extends EventEmitter {
       clearInterval(this.pingInterval)
       this.pingInterval = null
     }
+    if (this.pongTargetWs && this.pongListener) {
+      if (typeof this.pongTargetWs.off === 'function') {
+        this.pongTargetWs.off('pong', this.pongListener)
+      } else if (typeof this.pongTargetWs.removeListener === 'function') {
+        this.pongTargetWs.removeListener('pong', this.pongListener)
+      }
+    }
+    this.pongListener = null
+    this.pongTargetWs = null
+    this.consecutivePingFailures = 0
+    this.lastPongAt = 0
   }
 
   /**

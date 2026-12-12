@@ -1791,34 +1791,54 @@ export class WhatsAppClient extends EventEmitter {
           }
 
           if (snapshotBytes && snapshotBytes.length > 0) {
-            const snapshot = decodeSyncdSnapshot(snapshotBytes)
-            if (snapshot.version?.version !== undefined && snapshot.version.version > latestVersion) {
-              latestVersion = snapshot.version.version
-            }
-            for (const record of snapshot.records) {
-              const decrypted = await decryptSyncdMutation({ operation: 'set', record }, getKey)
-              if (decrypted) {
-                allMutations.push(decrypted)
+            try {
+              const snapshot = decodeSyncdSnapshot(snapshotBytes)
+              if (snapshot.version?.version !== undefined && snapshot.version.version > latestVersion) {
+                latestVersion = snapshot.version.version
               }
+              for (const record of snapshot.records) {
+                try {
+                  const decrypted = await decryptSyncdMutation({ operation: 'set', record }, getKey)
+                  if (decrypted) {
+                    allMutations.push(decrypted)
+                  }
+                } catch {
+                  // Ignora registro corrompido, com MAC inválido, chave ausente ou JSON inválido
+                }
+              }
+            } catch {
+              // Ignora snapshot Protobuf corrompido sem abortar as demais coleções/patches
             }
           }
 
           for (const patchBytes of col.patches) {
-            const patch = decodeSyncdPatch(patchBytes)
-            if (patch.version?.version !== undefined && patch.version.version > latestVersion) {
-              latestVersion = patch.version.version
-            }
-            const mutations = [...patch.mutations]
-            if (patch.externalMutations) {
-              const extBytes = await downloadAppStateBlob(patch.externalMutations)
-              const extDecoded = decodeSyncdMutations(extBytes)
-              mutations.push(...extDecoded.mutations)
-            }
-            for (const mut of mutations) {
-              const decrypted = await decryptSyncdMutation(mut, getKey)
-              if (decrypted) {
-                allMutations.push(decrypted)
+            try {
+              const patch = decodeSyncdPatch(patchBytes)
+              if (patch.version?.version !== undefined && patch.version.version > latestVersion) {
+                latestVersion = patch.version.version
               }
+              const mutations = [...patch.mutations]
+              if (patch.externalMutations) {
+                try {
+                  const extBytes = await downloadAppStateBlob(patch.externalMutations)
+                  const extDecoded = decodeSyncdMutations(extBytes)
+                  mutations.push(...extDecoded.mutations)
+                } catch {
+                  // Ignora externalMutations Protobuf corrompidas
+                }
+              }
+              for (const mut of mutations) {
+                try {
+                  const decrypted = await decryptSyncdMutation(mut, getKey)
+                  if (decrypted) {
+                    allMutations.push(decrypted)
+                  }
+                } catch {
+                  // Ignora mutação corrompida, com MAC inválido, chave ausente ou JSON inválido
+                }
+              }
+            } catch {
+              // Ignora patch Protobuf corrompido sem abortar os demais patches/coleções
             }
           }
 
