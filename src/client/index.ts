@@ -133,6 +133,7 @@ export interface ClientEvents {
   'groups.update': (updates: GroupUpdate[]) => void
   'group-participants.update': (event: GroupParticipantsUpdateEvent) => void
   'lid-mapping.update': (mapping: LIDPNPair) => void
+  debug: (message: string) => void
 }
 
 /** Alias compatível para os eventos do `WhatsAppClient`. */
@@ -674,6 +675,10 @@ export class WhatsAppClient extends EventEmitter {
       this.emit('error', err)
     })
 
+    this.socket.on('debug', (message: string) => {
+      this.emit('debug', message)
+    })
+
     this.on('lid-mapping.update', (mapping: LIDPNPair) => {
       this.updateResolvedPhoneCacheFromPair(mapping)
     })
@@ -1080,6 +1085,7 @@ export class WhatsAppClient extends EventEmitter {
 
     // Trata confirmação de login autenticado (<success lid="..." />) -> ativa sessão e emite connection: 'open'
     if (node.tag === 'success') {
+      this.socket.markSessionAuthenticated()
       void this.handleSuccess(node)
       return
     }

@@ -50,6 +50,7 @@ export class WhatsAppSocket extends EventEmitter {
   private writeCipher: NoiseCipherState | null = null
   private readCipher: NoiseCipherState | null = null
   private isHandshakeComplete = false
+  private isSessionAuthenticated = false
   private incomingBuffer: Uint8Array = new Uint8Array(0)
   private pendingSendQueue: Array<{
     node: BinaryNode
@@ -96,6 +97,20 @@ export class WhatsAppSocket extends EventEmitter {
    */
   isTransportReady(): boolean {
     return this.isHandshakeComplete && Boolean(this.writeCipher)
+  }
+
+  /**
+   * Marca a sessão do WhatsApp como autenticada (após recebimento de `<success>`),
+   * liberando o envio de IQ pings (`xmlns="w:p"`) no keep-alive.
+   */
+  markSessionAuthenticated(): void {
+    this.isSessionAuthenticated = true
+  }
+
+  private emitDebug(message: string): void {
+    if (this.listenerCount('debug') > 0) {
+      this.emit('debug', message)
+    }
   }
 
   /**
@@ -219,6 +234,7 @@ export class WhatsAppSocket extends EventEmitter {
     }
 
     this.isHandshakeComplete = false
+    this.isSessionAuthenticated = false
     this.writeCipher = null
     this.readCipher = null
     this.incomingBuffer = new Uint8Array(0)
@@ -343,9 +359,14 @@ export class WhatsAppSocket extends EventEmitter {
       const node = BinaryProtocol.decode(payload)
       this.lastPongAt = Date.now()
       this.consecutivePingFailures = 0
+      this.emitDebug(
+        `[rx] <${node.tag} id="${node.attrs.id ?? ''}" type="${node.attrs.type ?? ''}" xmlns="${node.attrs.xmlns ?? ''}" from="${node.attrs.from ?? ''}"/>`
+      )
       this.emit('node', node)
     } catch (err) {
-      this.emit('error', new Error(`Failed to decode WABinary stanza: ${(err as Error).message}`))
+      const msg = (err as Error).message
+      this.emitDebug(`[rx] Failed to decode WABinary stanza: ${msg}`)
+      this.emit('error', new Error(`Failed to decode WABinary stanza: ${msg}`))
     }
   }
 
@@ -398,6 +419,9 @@ export class WhatsAppSocket extends EventEmitter {
     }
 
     const encodedNode = BinaryProtocol.encode(node)
+    this.emitDebug(
+      `[tx] <${node.tag} id="${node.attrs.id ?? ''}" type="${node.attrs.type ?? ''}" xmlns="${node.attrs.xmlns ?? ''}" to="${node.attrs.to ?? ''}"/> (${encodedNode.length} bytes)`
+    )
     // Byte de flags (0x00 = não comprimido) exigido pelo transporte Noise do WhatsApp Web
     const flaggedPayload = new Uint8Array(1 + encodedNode.length)
     flaggedPayload[0] = 0
@@ -513,6 +537,8 @@ export class WhatsAppSocket extends EventEmitter {
 
     return new Promise<BinaryNode>((resolve, reject) => {
       let settled = false
+      let observedNodeCount = 0
+      let lastObservedSummary: string | undefined
 
       const cleanupListeners = () => {
         if (timer) clearTimeout(timer)
@@ -521,6 +547,8 @@ export class WhatsAppSocket extends EventEmitter {
       }
 
       const onNode = (incoming: BinaryNode) => {
+        observedNodeCount += 1
+        lastObservedSummary = `<${incoming.tag} id="${incoming.attrs.id ?? ''}" type="${incoming.attrs.type ?? ''}" xmlns="${incoming.attrs.xmlns ?? ''}"/>`
         if (String(incoming.attrs.id ?? '') !== id) {
           return
         }
@@ -553,6 +581,10 @@ export class WhatsAppSocket extends EventEmitter {
               if (settled) return
               settled = true
               cleanupListeners()
+              const msSinceLastPong = this.lastPongAt > 0 ? Date.now() - this.lastPongAt : -1
+              this.emitDebug(
+                `[query] Timeout for "${id}" after ${effectiveTimeoutMs}ms (observedNodes=${observedNodeCount}, last=${lastObservedSummary ?? 'none'}, msSinceLastPong=${msSinceLastPong})`
+              )
               reject(new Error(`IQ query "${id}" timed out after ${effectiveTimeoutMs}ms`))
             }, effectiveTimeoutMs)
           : null
@@ -647,7 +679,18 @@ export class WhatsAppSocket extends EventEmitter {
         }
       }
 
-      if (this.isHandshakeComplete && this.writeCipher) {
+      const canSendIqPing =
+        this.isHandshakeComplete &&
+        Boolean(this.writeCipher) &&
+        (!this.config.auth || this.isSessionAuthenticated || this.state === 'open')
+
+      if (this.isHandshakeComplete && this.writeCipher && !canSendIqPing) {
+        this.emitDebug(
+          '[keepalive] Skipping IQ ping: Noise handshake complete, awaiting <success> authentication'
+        )
+      }
+
+      if (canSendIqPing) {
         this.query(
           BinaryProtocol.createNode(
             'iq',
@@ -747,6 +790,7 @@ export class WhatsAppSocket extends EventEmitter {
   private cleanup(): void {
     this.stopKeepAlive()
     this.isHandshakeComplete = false
+    this.isSessionAuthenticated = false
     this.writeCipher = null
     this.readCipher = null
     this.noise = null
