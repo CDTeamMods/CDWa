@@ -242,7 +242,7 @@ export class WhatsAppSocket extends EventEmitter {
     })
 
     ws.on('message', (data: WebSocket.RawData) => {
-      if (this.ws === ws) {
+      if (this.ws === ws && !this.isHandshakeComplete) {
         this.lastPongAt = Date.now()
       }
       const buffer = Buffer.isBuffer(data)
@@ -341,6 +341,8 @@ export class WhatsAppSocket extends EventEmitter {
       }
 
       const node = BinaryProtocol.decode(payload)
+      this.lastPongAt = Date.now()
+      this.consecutivePingFailures = 0
       this.emit('node', node)
     } catch (err) {
       this.emit('error', new Error(`Failed to decode WABinary stanza: ${(err as Error).message}`))
@@ -657,7 +659,7 @@ export class WhatsAppSocket extends EventEmitter {
             },
             [BinaryProtocol.createNode('ping')]
           ),
-          10000
+          20000
         )
           .then(() => {
             if (this.ws === ws) {
@@ -665,11 +667,19 @@ export class WhatsAppSocket extends EventEmitter {
               this.lastPongAt = Date.now()
             }
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             if (this.ws !== ws || this.state === 'close') {
               return
             }
+            const errorMessage = err instanceof Error ? err.message : String(err)
             this.consecutivePingFailures += 1
+            this.emit(
+              'debug',
+              `[keepalive] IQ ping failed (${this.consecutivePingFailures}/2): ${errorMessage}`
+            )
+            if (this.listenerCount('error') > 0) {
+              this.emit('error', new Error(`Keep-alive IQ ping failed: ${errorMessage}`))
+            }
             if (this.consecutivePingFailures >= 2) {
               this.handleKeepAliveTimeout(ws)
             }
