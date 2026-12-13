@@ -41,8 +41,6 @@ export class WhatsAppSocket extends EventEmitter {
   private pingInterval: NodeJS.Timeout | null = null
   private lastPongAt = 0
   private consecutivePingFailures = 0
-  private pongListener: (() => void) | null = null
-  private pongTargetWs: WebSocket | null = null
   private state: ConnectionState = 'close'
 
   // Noise Handshake & Ciphers
@@ -628,7 +626,7 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Inicia o intervalo de keep-alive (WebSocket Ping/Pong RFC 6455 + IQ `<ping/>` no protocolo WhatsApp Web)
+   * Inicia o intervalo de keep-alive (IQ `<ping/>` no protocolo WhatsApp Web)
    * para manter a conexão aberta, detectar conexões zumbis e encerrar o socket em caso de timeout.
    *
    * @internal
@@ -645,38 +643,9 @@ export class WhatsAppSocket extends EventEmitter {
     this.lastPongAt = Date.now()
     this.consecutivePingFailures = 0
 
-    if (typeof ws.on === 'function') {
-      const onPong = () => {
-        if (this.ws === ws) {
-          this.lastPongAt = Date.now()
-        }
-      }
-      this.pongListener = onPong
-      this.pongTargetWs = ws
-      ws.on('pong', onPong)
-    }
-
-    const pongTimeoutMs = interval * 2
-
     this.pingInterval = setInterval(() => {
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
         return
-      }
-
-      if (
-        (!this.isHandshakeComplete || this.consecutivePingFailures > 0) &&
-        Date.now() - this.lastPongAt >= pongTimeoutMs
-      ) {
-        this.handleKeepAliveTimeout(ws)
-        return
-      }
-
-      if (typeof ws.ping === 'function') {
-        try {
-          ws.ping()
-        } catch {
-          // Falha síncrona será tratada pela expiração de pong no próximo ciclo
-        }
       }
 
       const canSendIqPing =
@@ -733,7 +702,7 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Encerra forçadamente o WebSocket após falha consecutiva de keep-alive ou expiração de `pong`,
+   * Encerra forçadamente o WebSocket após falhas consecutivas de keep-alive,
    * disparando `DisconnectReason.connectionLost` para permitir reconexão limpa.
    *
    * @internal
@@ -760,7 +729,7 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Interrompe o timer de keep-alive e remove o listener de `pong`.
+   * Interrompe o timer de keep-alive e zera os contadores internos.
    *
    * @internal
    */
@@ -769,15 +738,6 @@ export class WhatsAppSocket extends EventEmitter {
       clearInterval(this.pingInterval)
       this.pingInterval = null
     }
-    if (this.pongTargetWs && this.pongListener) {
-      if (typeof this.pongTargetWs.off === 'function') {
-        this.pongTargetWs.off('pong', this.pongListener)
-      } else if (typeof this.pongTargetWs.removeListener === 'function') {
-        this.pongTargetWs.removeListener('pong', this.pongListener)
-      }
-    }
-    this.pongListener = null
-    this.pongTargetWs = null
     this.consecutivePingFailures = 0
     this.lastPongAt = 0
   }
