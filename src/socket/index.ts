@@ -227,20 +227,24 @@ export class WhatsAppSocket extends EventEmitter {
     this.updateConnection({ connection: 'connecting' })
 
     const wsUrl = this.config.waWebSocketUrl || DEFAULT_WA_WS_URL
-    this.ws = new WebSocket(wsUrl, {
+    const ws = new WebSocket(wsUrl, {
       origin: 'https://web.whatsapp.com',
       headers: {
         'User-Agent': BrowserProfile.getUserAgent(),
       },
     })
+    this.ws = ws
 
-    this.ws.on('open', () => {
+    ws.on('open', () => {
       this.startKeepAlive()
       this.emit('open')
       this.initiateNoiseHandshake()
     })
 
-    this.ws.on('message', (data: WebSocket.RawData) => {
+    ws.on('message', (data: WebSocket.RawData) => {
+      if (this.ws === ws) {
+        this.lastPongAt = Date.now()
+      }
       const buffer = Buffer.isBuffer(data)
         ? data
         : Array.isArray(data)
@@ -625,7 +629,10 @@ export class WhatsAppSocket extends EventEmitter {
         return
       }
 
-      if (Date.now() - this.lastPongAt >= pongTimeoutMs) {
+      if (
+        (!this.isHandshakeComplete || this.consecutivePingFailures > 0) &&
+        Date.now() - this.lastPongAt >= pongTimeoutMs
+      ) {
         this.handleKeepAliveTimeout(ws)
         return
       }
@@ -655,6 +662,7 @@ export class WhatsAppSocket extends EventEmitter {
           .then(() => {
             if (this.ws === ws) {
               this.consecutivePingFailures = 0
+              this.lastPongAt = Date.now()
             }
           })
           .catch(() => {
