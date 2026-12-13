@@ -81,10 +81,10 @@
     },
   }
 
-  let currentLocale = 'pt-BR'
+  let currentLocale = 'en-US'
 
   function getCopyStrings(locale) {
-    return COPY_TEXT[normalizeLocale(locale)] || COPY_TEXT['pt-BR']
+    return COPY_TEXT[normalizeLocale(locale)] || COPY_TEXT['en-US']
   }
 
   async function copyToClipboard(text) {
@@ -385,7 +385,7 @@
   }
 
   function normalizeLocale(lang) {
-    return SUPPORTED_LOCALES[lang] || 'pt-BR'
+    return SUPPORTED_LOCALES[lang] || 'en-US'
   }
 
   function getCurrentPageName() {
@@ -476,15 +476,23 @@
       })
     })
 
-    let savedLang = 'pt-BR'
+    let savedLang = 'en-US'
     try {
-      savedLang = localStorage.getItem(STORAGE_KEY) || 'pt-BR'
+      savedLang = localStorage.getItem(STORAGE_KEY) || 'en-US'
     } catch {
-      savedLang = 'pt-BR'
+      savedLang = 'en-US'
     }
 
-    if (normalizeLocale(savedLang) === 'en-US') {
-      currentLocale = 'en-US'
+    const initialLocale = normalizeLocale(savedLang)
+    currentLocale = initialLocale
+    document.documentElement.lang = initialLocale
+    document.querySelectorAll('[data-lang-select]').forEach((select) => {
+      if (select.value !== initialLocale) {
+        select.value = initialLocale
+      }
+    })
+
+    if (initialLocale === 'en-US') {
       void applyLanguage('en-US')
     }
 
