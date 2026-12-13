@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Autenticação & QR Code - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="icon" type="image/png" href="image/logotipo.png">
   <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <img src="image/logotipo.png" alt="CDWA" class="brand-logo">
       <span>CDWA</span>
-      <span class="brand-badge">v0.3.4</span>
+      <span class="brand-badge">v0.4.0</span>
     </a>
 
     <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
@@ -36,6 +37,7 @@
     <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
       <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="message-modification.html" class="nav-link" data-i18n="nav.modifying">Modificação de Mensagens</a></li>
       <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
@@ -305,6 +307,24 @@ const serialized = JSON.stringify(creds, BufferJSON.replacer)
 
 // Restaura como Buffer (subclasse de Uint8Array) — aceita também formato legado do CDWA (__type) e arrays numéricos
 const restored = JSON.parse(serialized, BufferJSON.reviver)</code></pre>
+
+      <p data-i18n="auth.adaptersP">
+        Para uso direto com <strong>MongoDB</strong> ou <strong>Redis</strong> (sem adicionar dependências extras ao seu bundle), o CDWA também exporta os adapters prontos <code>useMongoAuthState</code> e <code>useRedisAuthState</code>:
+      </p>
+      <pre><code>import makeWASocket, { useMongoAuthState, useRedisAuthState } from '@cdteam/cdwa'
+
+// Exemplo A: MongoDB (collection do driver oficial mongodb)
+const mongoAuth = await useMongoAuthState(db.collection('whatsapp_auth'), 'sessao-1')
+const sock = makeWASocket({ auth: mongoAuth.state })
+sock.on('creds.update', () => mongoAuth.saveCreds())
+
+// Exemplo B: Redis (client ioredis ou node-redis v4+)
+const redisAuth = await useRedisAuthState(redisClient, 'cdwa:auth:sessao-1')
+const sock2 = makeWASocket({ auth: redisAuth.state })
+sock2.on('creds.update', () => redisAuth.saveCreds())
+
+// Para limpar completamente a sessão do banco:
+// await mongoAuth.clearState()</code></pre>
 
       <div class="callout success">
         <div class="callout-title" data-i18n="auth.retroTitle">Retrocompatibilidade Garantida</div>

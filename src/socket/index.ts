@@ -51,6 +51,12 @@ export class WhatsAppSocket extends EventEmitter {
   private readCipher: NoiseCipherState | null = null
   private isHandshakeComplete = false
   private incomingBuffer: Uint8Array = new Uint8Array(0)
+  private pendingSendQueue: Array<{
+    node: BinaryNode
+    resolve: () => void
+    reject: (err: Error) => void
+    settled: boolean
+  }> = []
 
   /**
    * Cria uma nova instância do gerenciador de socket WebSocket.
@@ -74,6 +80,98 @@ export class WhatsAppSocket extends EventEmitter {
    */
   get waVersion(): WAVersion {
     return this.config.version ?? DEFAULT_WA_VERSION
+  }
+
+  /**
+   * Atualiza a versão do WhatsApp Web configurada para este socket.
+   *
+   * @param version - Tupla `[major, minor, patch]` da versão do WhatsApp Web.
+   */
+  setWaVersion(version: WAVersion): void {
+    this.config.version = [...version] as WAVersion
+  }
+
+  /**
+   * Indica se o transporte cifrado Noise está pronto para enviar stanzas (`isHandshakeComplete && Boolean(writeCipher)`).
+   */
+  isTransportReady(): boolean {
+    return this.isHandshakeComplete && Boolean(this.writeCipher)
+  }
+
+  /**
+   * Verifica se o socket está em processo ativo de conexão ou handshake Noise em andamento.
+   *
+   * @internal
+   */
+  private isConnectingOrHandshaking(): boolean {
+    if (this.isTransportReady()) {
+      return false
+    }
+    if (!this.ws) {
+      return this.state === 'connecting'
+    }
+    return (
+      this.state !== 'close' &&
+      (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)
+    )
+  }
+
+  /**
+   * Aguarda a conclusão do handshake Noise até que o transporte esteja pronto para envio de stanzas.
+   *
+   * @param timeoutMs - Tempo máximo de espera em milissegundos (Padrão: `15000ms`).
+   */
+  waitForTransportReady(timeoutMs = 15_000): Promise<void> {
+    if (this.isTransportReady()) {
+      return Promise.resolve()
+    }
+    if (!this.isConnectingOrHandshaking()) {
+      return Promise.reject(new Error('Cannot send stanza: Noise Handshake is not complete'))
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+
+      const cleanupListeners = () => {
+        if (timer) clearTimeout(timer)
+        this.off('handshake.complete', onHandshakeComplete)
+        this.off('connection.update', onConnectionUpdate)
+      }
+
+      const onHandshakeComplete = () => {
+        if (settled || !this.isTransportReady()) return
+        settled = true
+        cleanupListeners()
+        resolve()
+      }
+
+      const onConnectionUpdate = (update: ConnectionUpdate) => {
+        if (update.connection === 'close' && !settled) {
+          settled = true
+          cleanupListeners()
+          const err = update.lastDisconnect?.error
+          reject(
+            err instanceof Error
+              ? err
+              : new Error('WebSocket closed before Noise Handshake completed')
+          )
+        }
+      }
+
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              if (settled) return
+              settled = true
+              cleanupListeners()
+              reject(new Error(`Timed out waiting for Noise Handshake after ${timeoutMs}ms`))
+            }, timeoutMs)
+          : null
+      timer?.unref?.()
+
+      this.on('handshake.complete', onHandshakeComplete)
+      this.on('connection.update', onConnectionUpdate)
+    })
   }
 
   /**
@@ -269,8 +367,11 @@ export class WhatsAppSocket extends EventEmitter {
       // Envia a resposta final do handshake (framed Protobuf ClientFinish)
       this.sendRaw(finish.handshakeMessage)
 
+      // Envia stanzas que ficaram aguardando na janela do handshake em ordem FIFO
+      this.flushPendingSendQueue()
+
       // Quando usado diretamente sem estado de autenticação gerenciado pelo WhatsAppClient, marca como aberto
-      if (!this.config.auth) {
+      if (!this.config.auth && this.isTransportReady()) {
         this.updateConnection({ connection: 'open' })
       }
       this.emit('handshake.complete')
@@ -281,16 +382,11 @@ export class WhatsAppSocket extends EventEmitter {
   }
 
   /**
-   * Envia uma stanza estruturada, codificando em WABinary e criptografando com o Noise Write Cipher.
+   * Cifra e envia imediatamente uma stanza estruturada usando o Noise Write Cipher ativo.
    *
-   * @param node - Estrutura `BinaryNode` a ser codificada e enviada.
-   * @throws {Error} Se o handshake Noise ainda não tiver sido concluído.
-   * @example
-   * ```ts
-   * socket.sendNode({ tag: 'presence', attrs: { type: 'available' } })
-   * ```
+   * @internal
    */
-  sendNode(node: BinaryNode): void {
+  private encryptAndSendNode(node: BinaryNode): void {
     if (!this.isHandshakeComplete || !this.writeCipher) {
       throw new Error('Cannot send stanza: Noise Handshake is not complete')
     }
@@ -304,6 +400,89 @@ export class WhatsAppSocket extends EventEmitter {
     const encrypted = this.writeCipher.encryptWithAd(new Uint8Array(0), flaggedPayload)
     const frame = frameNoisePayload(encrypted)
     this.sendRaw(frame)
+  }
+
+  /**
+   * Drena a fila ordenada de stanzas pendentes após a conclusão do handshake Noise.
+   *
+   * @internal
+   */
+  private flushPendingSendQueue(): void {
+    if (!this.isTransportReady() || this.pendingSendQueue.length === 0) {
+      return
+    }
+
+    const queue = this.pendingSendQueue.splice(0, this.pendingSendQueue.length)
+    for (const item of queue) {
+      if (item.settled) continue
+      item.settled = true
+      try {
+        this.encryptAndSendNode(item.node)
+        item.resolve()
+      } catch (err) {
+        item.reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }
+  }
+
+  /**
+   * Envia uma stanza estruturada, codificando em WABinary e criptografando com o Noise Write Cipher.
+   *
+   * Se o socket estiver conectando ou com handshake Noise em andamento, aguarda em fila ordenada
+   * a conclusão do handshake antes de cifrar e enviar. Caso o socket esteja fechado/desconectado,
+   * lança erro imediato.
+   *
+   * @param node - Estrutura `BinaryNode` a ser codificada e enviada.
+   * @throws {Error} Se o socket estiver fechado ou o handshake Noise não estiver em andamento.
+   * @example
+   * ```ts
+   * socket.sendNode({ tag: 'presence', attrs: { type: 'available' } })
+   * ```
+   */
+  sendNode(node: BinaryNode): void | Promise<void> {
+    if (this.isTransportReady()) {
+      this.flushPendingSendQueue()
+      this.encryptAndSendNode(node)
+      return
+    }
+
+    if (!this.isConnectingOrHandshaking()) {
+      throw new Error('Cannot send stanza: Noise Handshake is not complete')
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const item = {
+        node,
+        resolve,
+        reject,
+        settled: false,
+      }
+      this.pendingSendQueue.push(item)
+
+      void this.waitForTransportReady()
+        .then(() => {
+          this.flushPendingSendQueue()
+          if (!item.settled) {
+            item.settled = true
+            try {
+              this.encryptAndSendNode(item.node)
+              item.resolve()
+            } catch (err) {
+              item.reject(err instanceof Error ? err : new Error(String(err)))
+            }
+          }
+        })
+        .catch((err) => {
+          if (!item.settled) {
+            item.settled = true
+            const idx = this.pendingSendQueue.indexOf(item)
+            if (idx !== -1) {
+              this.pendingSendQueue.splice(idx, 1)
+            }
+            item.reject(err instanceof Error ? err : new Error(String(err)))
+          }
+        })
+    })
   }
 
   /**
@@ -376,7 +555,16 @@ export class WhatsAppSocket extends EventEmitter {
       this.on('connection.update', onConnectionUpdate)
 
       try {
-        this.sendNode(nodeWithId)
+        const sendResult = this.sendNode(nodeWithId)
+        if (sendResult && typeof (sendResult as Promise<void>).catch === 'function') {
+          void (sendResult as Promise<void>).catch((err) => {
+            if (!settled) {
+              settled = true
+              cleanupListeners()
+              reject(err instanceof Error ? err : new Error(String(err)))
+            }
+          })
+        }
       } catch (err) {
         if (!settled) {
           settled = true
@@ -545,6 +733,16 @@ export class WhatsAppSocket extends EventEmitter {
     this.readCipher = null
     this.noise = null
     this.incomingBuffer = new Uint8Array(0)
+    if (this.pendingSendQueue.length > 0) {
+      const queue = this.pendingSendQueue.splice(0, this.pendingSendQueue.length)
+      const err = new Error('Socket disconnected before Noise Handshake completed')
+      for (const item of queue) {
+        if (!item.settled) {
+          item.settled = true
+          item.reject(err)
+        }
+      }
+    }
     if (this.ws) {
       const ws = this.ws
       this.ws = null

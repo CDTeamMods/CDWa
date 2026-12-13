@@ -18,16 +18,16 @@
 
 Acesse nosso portal interativo completo com todos os guias, exemplos e especificações da API no **GitHub Pages**:
 
-👉 **[https://cdteammods.github.io/CDWa/](https://cdteammods.github.io/CDWa/)**
+👉 **[https://cdwa.cdteambr.com/](https://cdwa.cdteambr.com/)**
 
 ### 📑 Navegação Direta no Site:
-* 🚀 **[Início Rápido](https://cdteammods.github.io/CDWa/index.html)**: Instalação, setup e primeiro bot conectado via QR Code.
-* 🛡️ **[Segurança](https://cdteammods.github.io/CDWa/safety.html)**: Fila anti-flood com simulação de digitação humana e blue ticks.
-* 🔒 **[Arquitetura & Criptografia](https://cdteammods.github.io/CDWa/architecture.html)**: Noise Protocol Handshake, WABinary e criptografia at-rest.
-* 📩 **[Envio de Mensagens](https://cdteammods.github.io/CDWa/sending-messages.html)**: Guia completo para textos, fotos, vídeos, notas de voz (PTT), GPS, contatos e reações.
-* 📡 **[Eventos & Conexão](https://cdteammods.github.io/CDWa/events.html)**: Monitoramento de status, reconexão automática e mensagens recebidas.
-* 🔑 **[Autenticação & QR Code](https://cdteammods.github.io/CDWa/authentication.html)**: Como conectar ao WhatsApp, emitir o QR Code no terminal e proteger tokens com AES-256-GCM.
-* ⚡ **[Cache de Chaves (makeCacheableSignalKeyStore)](https://cdteammods.github.io/CDWa/cache-store.html)**: Camada de cache em memória para redução drástica de E/S em disco e alta performance.
+* 🚀 **[Início Rápido](https://cdwa.cdteambr.com/index.html)**: Instalação, setup e primeiro bot conectado via QR Code.
+* 🛡️ **[Segurança](https://cdwa.cdteambr.com/safety.html)**: Fila anti-flood com simulação de digitação humana e blue ticks.
+* 🔒 **[Arquitetura & Criptografia](https://cdwa.cdteambr.com/architecture.html)**: Noise Protocol Handshake, WABinary e criptografia at-rest.
+* 📩 **[Envio de Mensagens](https://cdwa.cdteambr.com/sending-messages.html)**: Guia completo para textos, fotos, vídeos, notas de voz (PTT), GPS, contatos e reações.
+* 📡 **[Eventos & Conexão](https://cdwa.cdteambr.com/events.html)**: Monitoramento de status, reconexão automática e mensagens recebidas.
+* 🔑 **[Autenticação & QR Code](https://cdwa.cdteambr.com/authentication.html)**: Como conectar ao WhatsApp, emitir o QR Code no terminal e proteger tokens com AES-256-GCM.
+* ⚡ **[Cache de Chaves (makeCacheableSignalKeyStore)](https://cdwa.cdteambr.com/cache-store.html)**: Camada de cache em memória para redução drástica de E/S em disco e alta performance.
 
 ---
 

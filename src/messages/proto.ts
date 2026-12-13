@@ -80,6 +80,8 @@ export interface WAContextInfo {
   quotedMessage?: WAMessageContent
   remoteJid?: string
   mentionedJid?: string[]
+  forwardingScore?: number
+  isForwarded?: boolean
 }
 
 export interface WASenderKeyDistributionMessage {
@@ -720,6 +722,10 @@ function decodeContextInfo(bytes: Uint8Array): WAContextInfo {
     else if (field === 15 && wire === 2) {
       if (!ctx.mentionedJid) ctx.mentionedJid = []
       ctx.mentionedJid.push(reader.string())
+    } else if (field === 21 && wire === 0) {
+      ctx.forwardingScore = reader.uint32()
+    } else if (field === 22 && wire === 0) {
+      ctx.isForwarded = reader.bool()
     } else {
       reader.skipType(wire)
     }
@@ -738,6 +744,8 @@ function encodeContextInfo(ctx: WAContextInfo): Uint8Array {
       writer.uint32(122).string(jid)
     }
   }
+  if (ctx.forwardingScore !== undefined) writer.uint32(168).uint32(ctx.forwardingScore)
+  if (ctx.isForwarded !== undefined) writer.uint32(176).bool(ctx.isForwarded)
   return writer.finish()
 }
 

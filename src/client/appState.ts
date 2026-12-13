@@ -11,7 +11,7 @@ import { CryptoEngine } from '../crypto/index.js'
 import type { WAAppStateSyncKeyFingerprint } from '../messages/proto.js'
 import type { LIDPNPair } from '../signal/index.js'
 import type { BinaryNode } from '../types/index.js'
-import type { Chat, Contact } from './events.js'
+import type { Chat, Contact, MessageUpdateItem } from './events.js'
 
 export const ALL_WA_PATCH_NAMES = [
   'critical_block',
@@ -98,6 +98,10 @@ export interface SyncdPatch {
   keyId?: SyncdKeyId
 }
 
+export interface SyncdStarAction {
+  starred?: boolean
+}
+
 export interface SyncdContactAction {
   fullName?: string
   firstName?: string
@@ -137,6 +141,7 @@ export interface SyncdDeleteChatAction {
 
 export interface SyncActionValue {
   timestamp?: number
+  starAction?: SyncdStarAction
   contactAction?: SyncdContactAction
   muteAction?: SyncdMuteAction
   pinAction?: SyncdPinAction
@@ -160,11 +165,29 @@ export interface SyncdMutationResult {
   version?: number
 }
 
+export interface StarMessageItem {
+  id: string
+  fromMe?: boolean
+  participant?: string
+}
+
+export type ChatModification = {
+  star?: {
+    messages: StarMessageItem[]
+    star: boolean
+  }
+  mute?: number | null
+  pin?: boolean
+  archive?: boolean
+  markRead?: boolean
+}
+
 export interface AppStateSyncDispatchResult {
   contactsUpsert: Contact[]
   contactsUpdate: Contact[]
   chatsUpdate: Array<Partial<Chat> & { id: string }>
   chatsDelete: string[]
+  messagesUpdate: MessageUpdateItem[]
   lidMappings: LIDPNPair[]
   newMeName?: string
 }
@@ -446,6 +469,15 @@ function decodeSyncActionValue(bytes: Uint8Array): SyncActionValue {
     const wire = tag & 7
     if (field === 1 && wire === 0) {
       out.timestamp = readInt64AsNumber(reader)
+    } else if (field === 2 && wire === 2) {
+      const sub = protobuf.Reader.create(reader.bytes())
+      const star: SyncdStarAction = {}
+      while (sub.pos < sub.len) {
+        const st = sub.uint32()
+        if ((st >>> 3) === 1 && (st & 7) === 0) star.starred = sub.bool()
+        else sub.skipType(st & 7)
+      }
+      out.starAction = star
     } else if (field === 3 && wire === 2) {
       const sub = protobuf.Reader.create(reader.bytes())
       const contact: SyncdContactAction = {}
@@ -542,6 +574,11 @@ function decodeSyncActionValue(bytes: Uint8Array): SyncActionValue {
 function encodeSyncActionValue(value: SyncActionValue): Uint8Array {
   const writer = protobuf.Writer.create()
   if (value.timestamp !== undefined) writer.uint32(8).int64(value.timestamp)
+  if (value.starAction) {
+    const sub = protobuf.Writer.create()
+    if (value.starAction.starred !== undefined) sub.uint32(8).bool(value.starAction.starred)
+    writer.uint32(18).bytes(sub.finish())
+  }
   if (value.contactAction) {
     const c = value.contactAction
     const sub = protobuf.Writer.create()
@@ -735,11 +772,354 @@ export async function decryptSyncdMutation(
   }
 }
 
+function encodeUint64BE(value: number): Uint8Array {
+  const buf = Buffer.alloc(8)
+  buf.writeBigUInt64BE(BigInt(value))
+  return new Uint8Array(buf)
+}
+
+function ltHashAdd(base: Uint8Array | undefined, items: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(128)
+  if (base && base.length > 0) {
+    out.set(base.subarray(0, 128))
+  }
+  const outView = new DataView(out.buffer, out.byteOffset, out.byteLength)
+  for (const item of items) {
+    const derived = CryptoEngine.deriveKey(item, 'WhatsApp Patch Integrity', undefined, 128)
+    const itemView = new DataView(derived.buffer, derived.byteOffset, derived.byteLength)
+    for (let i = 0; i < 128; i += 2) {
+      const sum = (outView.getUint16(i, true) + itemView.getUint16(i, true)) & 0xffff
+      outView.setUint16(i, sum, true)
+    }
+  }
+  return out
+}
+
+export function generateSnapshotMac(
+  ltHash: Uint8Array,
+  version: number,
+  name: WAPatchName,
+  snapshotMacKey: Uint8Array
+): Uint8Array {
+  const total = Buffer.concat([ltHash, encodeUint64BE(version), Buffer.from(name, 'utf8')])
+  return new Uint8Array(createHmac('sha256', snapshotMacKey).update(total).digest())
+}
+
+export function generatePatchMac(
+  snapshotMac: Uint8Array,
+  valueMacs: Uint8Array[],
+  version: number,
+  name: WAPatchName,
+  patchMacKey: Uint8Array
+): Uint8Array {
+  const total = Buffer.concat([
+    snapshotMac,
+    ...valueMacs,
+    encodeUint64BE(version),
+    Buffer.from(name, 'utf8'),
+  ])
+  return new Uint8Array(createHmac('sha256', patchMacKey).update(total).digest())
+}
+
+export interface CreateAppStatePatchParams {
+  name: WAPatchName
+  mutations: Array<{
+    index: string[]
+    value?: SyncActionValue
+    operation?: 'set' | 'remove'
+    version?: number
+  }>
+  keyId: Uint8Array
+  keyData: Uint8Array
+  currentVersion: number
+  currentHash?: Uint8Array
+}
+
+export interface BuiltAppStatePatch {
+  patch: SyncdPatch
+  patchBytes: Uint8Array
+  nextVersion: number
+  nextHash: Uint8Array
+}
+
 /**
- * Monta a stanza `<iq type="set" xmlns="w:sync:app:state">` para requisitar snapshots/patches de App State.
+ * Cria, criptografa e assina um `SyncdPatch` (com `valueMac`, `indexMac`, `snapshotMac` e `patchMac`)
+ * pronto para envio em `<iq type="set" xmlns="w:sync:app:state">`.
+ */
+export function createAppStatePatch(params: CreateAppStatePatchParams): BuiltAppStatePatch {
+  const keys = expandAppStateKeys(params.keyData)
+  const nextVersion = params.currentVersion + 1
+  const encodedMutations: SyncdMutation[] = []
+  const valueMacs: Uint8Array[] = []
+
+  for (const mut of params.mutations) {
+    const encrypted = encryptSyncdMutation({
+      index: mut.index,
+      value: mut.value,
+      keyId: params.keyId,
+      keyData: params.keyData,
+      operation: mut.operation ?? 'set',
+      version: mut.version ?? 2,
+    })
+    encodedMutations.push(encrypted)
+    const blob = encrypted.record?.value?.blob
+    if (blob && blob.length >= 32) {
+      valueMacs.push(blob.subarray(blob.length - 32))
+    }
+  }
+
+  const nextHash = ltHashAdd(params.currentHash, valueMacs)
+  const snapshotMac = generateSnapshotMac(nextHash, nextVersion, params.name, keys.snapshotMacKey)
+  const patchMac = generatePatchMac(
+    snapshotMac,
+    valueMacs,
+    nextVersion,
+    params.name,
+    keys.patchMacKey
+  )
+
+  const patch: SyncdPatch = {
+    version: { version: nextVersion },
+    mutations: encodedMutations,
+    snapshotMac,
+    patchMac,
+    keyId: { id: new Uint8Array(params.keyId) },
+  }
+
+  return {
+    patch,
+    patchBytes: encodeSyncdPatch(patch),
+    nextVersion,
+    nextHash,
+  }
+}
+
+export type AppStatePatchMutationInput = CreateAppStatePatchParams['mutations'][number]
+
+export interface ChatModifySyncdPlan {
+  mutationsByCollection: Partial<Record<WAPatchName, AppStatePatchMutationInput[]>>
+  chatUpdate?: Partial<Chat> & { id: string }
+  messagesUpdate: MessageUpdateItem[]
+}
+
+function pushCollectionMutation(
+  mutationsByCollection: Partial<Record<WAPatchName, AppStatePatchMutationInput[]>>,
+  collection: WAPatchName,
+  mutation: AppStatePatchMutationInput
+): void {
+  const list = mutationsByCollection[collection]
+  if (list) {
+    list.push(mutation)
+  } else {
+    mutationsByCollection[collection] = [mutation]
+  }
+}
+
+/**
+ * Converte uma `ChatModification` em mutações Syncd agrupadas por coleção (`regular_high` / `regular_low`)
+ * e nos eventos locais correspondentes (`chats.update` e `messages.update`).
+ */
+export function buildChatModifySyncdPlan(
+  mod: ChatModification,
+  jid: string,
+  timestamp = Date.now()
+): ChatModifySyncdPlan {
+  const mutationsByCollection: Partial<Record<WAPatchName, AppStatePatchMutationInput[]>> = {}
+  const messagesUpdate: MessageUpdateItem[] = []
+  let chatUpdateFields: Partial<Chat> | undefined
+
+  const mergeChatUpdate = (fields: Partial<Chat>): void => {
+    chatUpdateFields = chatUpdateFields ? { ...chatUpdateFields, ...fields } : { ...fields }
+  }
+
+  if (mod.star !== undefined) {
+    for (const msg of mod.star.messages) {
+      pushCollectionMutation(mutationsByCollection, 'regular_high', {
+        index: ['star', jid, msg.id, msg.fromMe ? '1' : '0', msg.participant || '0'],
+        value: {
+          timestamp,
+          starAction: { starred: mod.star.star },
+        },
+        operation: 'set',
+        version: 2,
+      })
+      messagesUpdate.push({
+        key: {
+          remoteJid: jid,
+          id: msg.id,
+          fromMe: Boolean(msg.fromMe),
+          ...(msg.participant ? { participant: msg.participant } : {}),
+        },
+        update: {
+          starred: mod.star.star,
+        },
+      })
+    }
+  }
+
+  if (mod.mute !== undefined) {
+    const muted = mod.mute !== null
+    const muteEndTimestamp = muted ? mod.mute! : 0
+    pushCollectionMutation(mutationsByCollection, 'regular_high', {
+      index: ['mute', jid],
+      value: {
+        timestamp,
+        muteAction: { muted, muteEndTimestamp },
+      },
+      operation: 'set',
+      version: 2,
+    })
+    mergeChatUpdate({
+      muteEndTime: muted ? Math.floor(muteEndTimestamp / 1000) : 0,
+    })
+  }
+
+  if (mod.pin !== undefined) {
+    pushCollectionMutation(mutationsByCollection, 'regular_low', {
+      index: ['pin_v1', jid],
+      value: {
+        timestamp,
+        pinAction: { pinned: mod.pin },
+      },
+      operation: 'set',
+      version: 2,
+    })
+    mergeChatUpdate({
+      pinned: mod.pin ? Math.floor(timestamp / 1000) : 0,
+    })
+  }
+
+  if (mod.archive !== undefined) {
+    pushCollectionMutation(mutationsByCollection, 'regular_low', {
+      index: ['archive', jid],
+      value: {
+        timestamp,
+        archiveChatAction: { archived: mod.archive },
+      },
+      operation: 'set',
+      version: 2,
+    })
+    mergeChatUpdate({
+      archived: mod.archive,
+    })
+  }
+
+  if (mod.markRead !== undefined) {
+    pushCollectionMutation(mutationsByCollection, 'regular_low', {
+      index: ['markChatAsRead', jid],
+      value: {
+        timestamp,
+        markChatAsReadAction: { read: mod.markRead },
+      },
+      operation: 'set',
+      version: 2,
+    })
+    mergeChatUpdate({
+      unreadCount: mod.markRead ? 0 : -1,
+    })
+  }
+
+  return {
+    mutationsByCollection,
+    ...(chatUpdateFields ? { chatUpdate: { id: jid, ...chatUpdateFields } } : {}),
+    messagesUpdate,
+  }
+}
+
+/**
+ * Cria e codifica os `SyncdPatch` por coleção afetada para uma `ChatModification`
+ * (`star`, `mute`, `pin`, `archive`, `markRead`).
+ */
+export function createChatModifySyncdPatches(params: {
+  jid: string
+  mod: ChatModification
+  keyId: Uint8Array
+  keyData: Uint8Array
+  versions: Partial<Record<WAPatchName, AppStateSyncVersionState | undefined>>
+  timestamp?: number
+}): {
+  patches: Array<{
+    name: WAPatchName
+    currentVersion: number
+    built: BuiltAppStatePatch
+  }>
+  chatUpdate?: Partial<Chat> & { id: string }
+  messagesUpdate: MessageUpdateItem[]
+} {
+  const plan = buildChatModifySyncdPlan(params.mod, params.jid, params.timestamp)
+  const patches: Array<{
+    name: WAPatchName
+    currentVersion: number
+    built: BuiltAppStatePatch
+  }> = []
+
+  for (const name of ALL_WA_PATCH_NAMES) {
+    const mutations = plan.mutationsByCollection[name]
+    if (!mutations || mutations.length === 0) continue
+
+    const state = params.versions[name]
+    const currentVersion = state?.version ?? 0
+    patches.push({
+      name,
+      currentVersion,
+      built: createAppStatePatch({
+        name,
+        mutations,
+        keyId: params.keyId,
+        keyData: params.keyData,
+        currentVersion,
+        currentHash: state?.hash,
+      }),
+    })
+  }
+
+  return {
+    patches,
+    ...(plan.chatUpdate ? { chatUpdate: plan.chatUpdate } : {}),
+    messagesUpdate: plan.messagesUpdate,
+  }
+}
+
+/**
+ * Cria e codifica um `SyncdPatch` para a coleção `regular_high` com mutações `starAction`
+ * (marcar ou desmarcar mensagens com estrela).
+ */
+export function createStarSyncdPatch(params: {
+  jid: string
+  messages: StarMessageItem[]
+  star: boolean
+  keyId: Uint8Array
+  keyData: Uint8Array
+  currentVersion: number
+  currentHash?: Uint8Array
+  timestamp?: number
+}): BuiltAppStatePatch {
+  const plan = buildChatModifySyncdPlan(
+    { star: { messages: params.messages, star: params.star } },
+    params.jid,
+    params.timestamp
+  )
+  return createAppStatePatch({
+    name: 'regular_high',
+    mutations: plan.mutationsByCollection.regular_high ?? [],
+    keyId: params.keyId,
+    keyData: params.keyData,
+    currentVersion: params.currentVersion,
+    currentHash: params.currentHash,
+  })
+}
+
+/**
+ * Monta a stanza `<iq type="set" xmlns="w:sync:app:state">` para requisitar snapshots/patches
+ * ou enviar um patch de App State.
  */
 export function createAppStateSyncQueryNode(
-  collections: Array<{ name: WAPatchName; version: number; returnSnapshot: boolean }>
+  collections: Array<{
+    name: WAPatchName
+    version: number
+    returnSnapshot: boolean
+    patchBytes?: Uint8Array
+  }>
 ): BinaryNode {
   return {
     tag: 'iq',
@@ -759,6 +1139,17 @@ export function createAppStateSyncQueryNode(
             version: String(col.version),
             return_snapshot: col.returnSnapshot ? 'true' : 'false',
           },
+          ...(col.patchBytes
+            ? {
+                content: [
+                  {
+                    tag: 'patch',
+                    attrs: {},
+                    content: col.patchBytes,
+                  },
+                ],
+              }
+            : {}),
         })),
       },
     ],
@@ -873,6 +1264,7 @@ export function processSyncdMutationsToEvents(
   const contactsUpdate: Contact[] = []
   const chatsUpdate: Array<Partial<Chat> & { id: string }> = []
   const chatsDelete: string[] = []
+  const messagesUpdate: MessageUpdateItem[] = []
   const lidMappings: LIDPNPair[] = []
   let newMeName: string | undefined
 
@@ -936,6 +1328,26 @@ export function processSyncdMutationsToEvents(
     if (val.pushNameSetting?.name && mut.operation === 'set') {
       newMeName = val.pushNameSetting.name
     }
+
+    if (val.starAction && jid && mut.operation === 'set') {
+      const messageId = mut.index[2]
+      if (messageId) {
+        const fromMe = mut.index[3] === '1'
+        const participant =
+          mut.index[4] && mut.index[4] !== '0' ? mut.index[4] : undefined
+        messagesUpdate.push({
+          key: {
+            remoteJid: jid,
+            id: messageId,
+            fromMe,
+            ...(participant ? { participant } : {}),
+          },
+          update: {
+            starred: Boolean(val.starAction.starred),
+          },
+        })
+      }
+    }
   }
 
   return {
@@ -943,6 +1355,7 @@ export function processSyncdMutationsToEvents(
     contactsUpdate,
     chatsUpdate,
     chatsDelete,
+    messagesUpdate,
     lidMappings,
     ...(newMeName !== undefined ? { newMeName } : {}),
   }

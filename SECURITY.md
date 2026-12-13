@@ -10,8 +10,8 @@ Only the latest versions actively receive security fixes and cryptographic patch
 
 | Version | Security Patch Support |
 | :--- | :--- |
-| `0.3.x` (Current) | ✅ |
-| `< 0.3.0` | ❌ |
+| `0.4.x` (Current) | ✅ |
+| `< 0.4.0` | ❌ |
 
 ---
 

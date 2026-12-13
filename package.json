@@ -1,6 +1,6 @@
 {
   "name": "@cdteam/cdwa",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Modern, highly secure and modular WhatsApp Web Multi-Device protocol engine for Node.js and TypeScript",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -80,7 +80,7 @@
     "type": "git",
     "url": "git+https://github.com/CDTeamMods/CDWa.git"
   },
-  "homepage": "https://cdteammods.github.io/CDWa/",
+  "homepage": "https://cdwa.cdteambr.com/",
   "bugs": {
     "url": "https://github.com/CDTeamMods/CDWa/issues"
   },
@@ -100,7 +100,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.5.13",
     "qrcode-terminal": "^0.12.0",
     "tsup": "^8.3.5",

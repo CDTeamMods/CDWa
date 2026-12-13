@@ -530,3 +530,5 @@ export function makeCacheableSignalKeyStore(
     },
   }
 }
+
+export * from './adapters.js'

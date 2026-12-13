@@ -48,6 +48,7 @@ export interface SignalSessionCipher {
 export class SignalEngine {
   private keyStore: SignalKeyStore
   private creds?: AuthenticationCreds
+  private onLidMappingsStored?: (pairs: LIDPNPair[]) => void
   /** Repositório de mapeamento bidirecional LID <-> PN (compatível com `signalRepository.lidMapping`) */
   public readonly lidMapping: LIDMappingStore
 
@@ -137,10 +138,21 @@ export class SignalEngine {
   }
 
   /**
+   * Registra callback opcional invocado sempre que novos mapeamentos `LID <-> PN` são persistidos.
+   */
+  setOnLidMappingsStored(callback?: (pairs: LIDPNPair[]) => void): void {
+    this.onLidMappingsStored = callback
+  }
+
+  /**
    * Persiste mapeamentos `LID <-> PN` no `lidMapping` interno.
    */
   async storeLIDPNMappings(pairs: LIDPNPair[]): Promise<LIDPNPair[]> {
-    return this.lidMapping.storeLIDPNMappings(pairs)
+    const stored = await this.lidMapping.storeLIDPNMappings(pairs)
+    if (stored.length > 0) {
+      this.onLidMappingsStored?.(stored)
+    }
+    return stored
   }
 
   /**

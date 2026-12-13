@@ -139,6 +139,23 @@ export interface SocketConfig {
   waWebSocketUrl?: string
   /** Versão do WhatsApp Web enviada no ClientPayload do handshake (ex: `[2, 3000, 1056755207]`) */
   version?: WAVersion
+  /** Resolve automaticamente a versão mais recente do WhatsApp Web via `resolveWaWebVersion()` ao conectar quando `version` não for informada (Padrão: `false`) */
+  autoResolveVersion?: boolean
+  /** Habilita reconexão automática com backoff exponencial ao fechar a conexão (Padrão: `false`) */
+  autoReconnect?: boolean
+  /** Configurações de reconexão automática e detecção de sessão estável */
+  reconnect?: {
+    /** Número máximo de tentativas consecutivas de reconexão antes de parar (Padrão: ilimitado) */
+    maxRetries?: number
+    /** Atraso base inicial do backoff exponencial em milissegundos (Padrão: 1000ms) */
+    baseDelayMs?: number
+    /** Atraso máximo entre tentativas de reconexão em milissegundos (Padrão: 30000ms) */
+    maxDelayMs?: number
+    /** Tempo mínimo conectado para considerar a sessão estável e zerar o contador de tentativas (Padrão: 30000ms) */
+    stableSessionMs?: number
+    /** Atraso base diferenciado para `DisconnectReason.connectionReplaced` (código 440) em milissegundos (Padrão: 15000ms) */
+    connectionReplacedDelayMs?: number
+  }
   /** Identificação do navegador no formato `[os, browser, version]` (ex: `['Windows', 'Chrome', '158.0.8127.89']`) */
   browser?: WABrowserDescription
   /** Código ISO 3166-1 alpha-2 do país do cliente (Padrão: `'BR'`) */
@@ -153,6 +170,8 @@ export interface SocketConfig {
   printQRInTerminal?: boolean
   /** Solicitar sincronização completa do histórico de conversas no pareamento inicial (Padrão: false) */
   syncFullHistory?: boolean
+  /** Tempo máximo de inatividade (em ms) antes de emitir `'messaging-history.complete'` após abertura/chunks de histórico (Padrão: 15000ms) */
+  historySyncIdleTimeoutMs?: number
   /** Callback opcional para decidir se um lote de sincronização de histórico deve ser processado */
   shouldSyncHistoryMessage?: (notification: {
     syncType?: number
@@ -165,6 +184,8 @@ export interface SocketConfig {
   maxMsgRetryCount?: number
   /** Callback opcional para recuperar uma mensagem enviada ao processar `<receipt type="retry">` recebido */
   getMessage?: (key: WAMessageKey) => Promise<WAMessageContent | undefined>
+  /** Habilita geração automática de prévia de link (`linkPreview`) em mensagens de texto/edição quando `linkPreview` não for informado */
+  autoLinkPreview?: boolean
   /** Estado de autenticação obtido via `useSecureAuthState()` */
   auth?: AuthenticationState
   /** Configurações de segurança para armazenamento em disco */

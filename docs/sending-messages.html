@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Envio de Mensagens - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="icon" type="image/png" href="image/logotipo.png">
   <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <img src="image/logotipo.png" alt="CDWA" class="brand-logo">
       <span>CDWA</span>
-      <span class="brand-badge">v0.3.4</span>
+      <span class="brand-badge">v0.4.0</span>
     </a>
 
     <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
@@ -36,6 +37,7 @@
     <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
       <li class="nav-item"><a href="sending-messages.html" class="nav-link active" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="message-modification.html" class="nav-link" data-i18n="nav.modifying">Modificação de Mensagens</a></li>
       <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
@@ -59,55 +61,48 @@
         O método <code>sock.sendMessage(jid, content, options)</code> codifica o payload em Protobuf <code>WAProto.Message</code>, realiza o upload criptografado de mídias na CDN da Meta (<code>url</code> / <code>directPath</code>), cifra o pacote via <strong>Signal E2EE</strong> (<code>pkmsg</code>/<code>msg</code> 1:1 ou <code>skmsg</code> em grupos) e retorna <code>{ key, messageTimestamp, messageId, message }</code>.
       </p>
 
-      <h2 data-i18n="send.s1">1. Mensagem de Texto e Link Preview</h2>
-      <pre><code>const res = await sock.sendMessage(jid, {
-  text: 'Confira a documentação: https://cdteammods.github.io/CDWa/',
-  linkPreview: {
-    title: 'CDWA - Documentação Oficial',
-    description: 'Motor WhatsApp Web Multi-Device em Node.js e TypeScript',
-    canonicalUrl: 'https://cdteammods.github.io/CDWa/',
-  },
-})
-
-console.log(res.key.id, res.messageTimestamp)</code></pre>
+      <h2 data-i18n="send.s1">1. Mensagem de Texto</h2>
+      <pre data-wa-preview="text-link"><code>const res = await sock.sendMessage(jid, {
+  text: 'Confira a documentação: https://cdwa.cdteambr.com/',
+})</code></pre>
 
       <h2 data-i18n="send.s2">2. Mensagem de Imagem (Buffer, Stream ou URL)</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="image"><code>await sock.sendMessage(jid, {
   image: { url: 'https://exemplo.com/foto.jpg' },
   caption: 'Legenda da foto!',
 })</code></pre>
 
       <h2 data-i18n="send.s3">3. Mensagem de Vídeo / GIF</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="video-gif"><code>await sock.sendMessage(jid, {
   video: { url: 'https://exemplo.com/video.mp4' },
   caption: 'Confira este vídeo!',
   gifPlayback: false,
 })</code></pre>
 
       <h2 data-i18n="send.s4">4. Áudio e Notas de Voz (PTT)</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="audio-ptt"><code>await sock.sendMessage(jid, {
   audio: { url: 'https://exemplo.com/audio.ogg' },
   mimetype: 'audio/ogg; codecs=opus',
   ptt: true, // Envia como nota de voz gravada no microfone (azul)
   seconds: 15, // Duração opcional exibida no player PTT
 })</code></pre>
 
-      <h2 data-i18n="send.s5">5. Figurinhas (Stickers)</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <h2 data-i18n="send.s5">5. Figurinhas</h2>
+      <pre data-wa-preview="sticker"><code>await sock.sendMessage(jid, {
   sticker: webpBuffer,
   mimetype: 'image/webp',
   width: 512,
   height: 512,
 })</code></pre>
 
-      <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg> <span data-i18n="send.s6">6. Figurinhas com Áudio (Sound Stickers)</span></h2>
+      <h2><span data-i18n="send.s6">6. Figurinhas com Áudio</span></h2>
       <p data-i18n="send.s6p1">
-        O CDWA suporta nativamente as <strong>figurinhas com áudio</strong> do WhatsApp (envelope Protobuf <code>audioStickerMessage</code> no campo <code>134</code> com <code>StickerMessage.audioMessage</code> no campo <code>26</code>). O envio faz upload criptografado na CDN da Meta tanto do arquivo <strong>WebP</strong> quanto do áudio <strong>Ogg/Opus</strong>, e injeta automaticamente o chunk <code>EXIF</code> com <code>sound-sha256</code> no WebP para vinculação no cliente oficial.
+        O CDWA suporta nativamente as <strong>figurinhas com áudio</strong> do WhatsApp. O envio faz upload criptografado na CDN da Meta tanto do arquivo <strong>WebP</strong> quanto do áudio <strong>Ogg/Opus</strong>, e injeta automaticamente o chunk <code>EXIF</code> com <code>sound-sha256</code> no WebP para vinculação no cliente oficial.
       </p>
       <p data-i18n="send.s6p2">
         <strong>Requisitos recomendados pelo WhatsApp:</strong> figurinha WebP animada em <code>512x512</code> e faixa de áudio em <code>audio/ogg; codecs=opus</code> (mono, 48 kHz, até ~10 segundos).
       </p>
-      <pre><code>import fs from 'fs'
+      <pre data-wa-preview="audio-sticker"><code>import fs from 'fs'
 
 const webpBuffer = fs.readFileSync('./figurinha-animada.webp')
 const opusBuffer = fs.readFileSync('./som.ogg')
@@ -132,14 +127,14 @@ await sock.sendMessage(jid, {
 })</code></pre>
 
       <h2 data-i18n="send.s7">7. Documentos</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="document"><code>await sock.sendMessage(jid, {
   document: { url: 'https://exemplo.com/arquivo.pdf' },
   mimetype: 'application/pdf',
   fileName: 'documento.pdf',
 })</code></pre>
 
       <h2 data-i18n="send.s8">8. Localização GPS</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="location"><code>await sock.sendMessage(jid, {
   location: {
     degreesLatitude: -23.55052,
     degreesLongitude: -46.633308,
@@ -149,12 +144,50 @@ await sock.sendMessage(jid, {
 })</code></pre>
 
       <h2 data-i18n="send.s9">9. Reações com Emojis</h2>
-      <pre><code>await sock.sendMessage(jid, {
+      <pre data-wa-preview="reaction"><code>await sock.sendMessage(jid, {
   react: {
     text: '+1',
     key: { remoteJid: jid, id: 'ID_DA_MENSAGEM' },
   },
 })</code></pre>
+
+      <h2 data-i18n="send.s10">10. Encaminhar Mensagens</h2>
+      <p data-i18n="send.s10p">
+        Para exibir o selo <strong>Encaminhada</strong> no WhatsApp, informe <code>isForwarded</code> e/ou <code>forwardingScore</code> em <code>MessageOptions</code>. Em mensagens de texto, o CDWA usa automaticamente <code>extendedTextMessage</code> com <code>contextInfo</code> em vez de <code>conversation</code>.
+      </p>
+      <pre data-wa-preview="forwarded"><code>// Texto encaminhado
+await sock.sendMessage(
+  jid,
+  { text: 'Mensagem encaminhada pelo CDWA' },
+  { isForwarded: true, forwardingScore: 1 }
+)
+
+// Mídia encaminhada (ex.: imagem ou documento)
+await sock.sendMessage(
+  jid,
+  { image: { url: 'https://exemplo.com/foto.jpg' }, caption: 'Confira' },
+  { isForwarded: true, forwardingScore: 5 }
+)</code></pre>
+
+      <h2 data-i18n="send.s11">11. Envio em Lote e Reutilização de Mídia</h2>
+      <p data-i18n="send.s11p">
+        Para enviar a mesma mídia para vários contatos sem repetir o upload na CDN da Meta, use <code>sock.sendMessageBatch()</code> ou prepare os metadados uma única vez com <code>sock.prepareMediaUpload()</code>:
+      </p>
+      <pre><code>// Envio em lote: faz upload da imagem apenas 1 vez e reutiliza a mídia CDN
+const results = await sock.sendMessageBatch(
+  ['5511999999999@s.whatsapp.net', '5511888888888@s.whatsapp.net'],
+  { image: { url: 'https://exemplo.com/banner.jpg' }, caption: 'Novidade!' },
+  { delayMs: 500 }
+)
+
+// Ou prepare manualmente para reutilizar depois em múltiplos envios
+const prepared = await sock.prepareMediaUpload({
+  document: pdfBuffer,
+  mimetype: 'application/pdf',
+  fileName: 'catalogo.pdf',
+})
+await sock.sendMessage(jid1, prepared)
+await sock.sendMessage(jid2, prepared, { isForwarded: true, forwardingScore: 1 })</code></pre>
     </main>
 
     <footer data-i18n="footer.mit">

@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Eventos & Conexão - CDWA</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="icon" type="image/png" href="image/logotipo.png">
   <script src="i18n/i18n.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
     <a href="index.html" class="brand">
-      <svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <img src="image/logotipo.png" alt="CDWA" class="brand-logo">
       <span>CDWA</span>
-      <span class="brand-badge">v0.3.4</span>
+      <span class="brand-badge">v0.4.0</span>
     </a>
 
     <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
@@ -36,6 +37,7 @@
     <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
     <ul class="nav-list">
       <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="message-modification.html" class="nav-link" data-i18n="nav.modifying">Modificação de Mensagens</a></li>
       <li class="nav-item"><a href="events.html" class="nav-link active" data-i18n="nav.events">Eventos & Conexão</a></li>
     </ul>
   </aside>
@@ -165,6 +167,32 @@ sock.on('connection.update', async ({ connection, lastDisconnect }) => {
         </tbody>
       </table>
 
+      <h3 data-i18n="ev.reconnTitle">Reconexão Automática, Versão e Handshake Noise</h3>
+      <p data-i18n="ev.reconnP">
+        O CDWA oferece reconexão nativa com backoff exponencial (incluindo delay diferenciado para erro <code>440</code> e reset do contador apenas após <code>stableSessionMs</code> conectado), resolução automática da versão do WhatsApp Web com cache/fallback (<code>autoResolveVersion</code>) e fila automática de stanzas enquanto o handshake Noise está em andamento:
+      </p>
+      <pre><code>import makeWASocket, { resolveWaWebVersion } from '@cdteam/cdwa'
+
+const sock = makeWASocket({
+  auth,
+  autoResolveVersion: true, // busca versão com cache (6h) e fallback para DEFAULT_WA_VERSION
+  autoReconnect: true,
+  reconnect: {
+    maxRetries: 10,
+    baseDelayMs: 2_000,
+    maxDelayMs: 60_000,
+    connectionReplacedDelayMs: 15_000, // backoff diferenciado para código 440
+    stableSessionMs: 30_000, // só zera tentativas após 30s conectado
+  },
+})
+
+// Opcional: resolver versão manualmente com cache em memória
+const { version, fromCache } = await resolveWaWebVersion()
+
+// Opcional: aguardar manualmente o transporte Noise estar pronto
+await sock.waitForTransportReady()
+console.log('Transporte pronto?', sock.isTransportReady())</code></pre>
+
       <h2>2. messages.upsert</h2>
       <p data-i18n="ev.s2p">
         Disparado sempre que uma mensagem é recebida. O CDWA descriptografa automaticamente stanzas <code>&lt;message&gt;</code> cifradas com Signal Protocol (<code>pkmsg</code> X3DH, <code>msg</code> Double Ratchet e <code>skmsg</code> Sender Keys de grupos), decodifica o Protobuf <code>Message</code> e entrega um payload estruturado <code>{ messages, type: 'notify' | 'append' }</code>:
@@ -224,7 +252,7 @@ if (msg.message?.audioStickerMessage) {
 
       <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> <span data-i18n="ev.s4">4. Gestão de PreKeys, Retry (<code>getMessage</code>), Repositório Signal e Mapeamento LID</span></h2>
       <p data-i18n="ev.s4p">
-        O cliente repõe PreKeys automaticamente ao receber <code>&lt;notification type="encrypt"&gt;</code>, faz fallback de sessão <code>PN ↔ LID</code> na decriptação e reenvia mensagens quando o destinatário devolve <code>&lt;receipt type="retry"&gt;</code> (basta fornecer <code>getMessage</code> no <code>makeWASocket</code>). Também expõe <code>sock.uploadPreKeys(count)</code>, <code>sock.signalRepository</code> e o evento <code>'lid-mapping.update'</code>:
+        O cliente repõe PreKeys automaticamente ao receber <code>&lt;notification type="encrypt"&gt;</code> ou falhas <code>Invalid PreKey ID</code>, purga sessões corrompidas em <code>Bad MAC</code> / <code>No matching sessions</code> (com cooldown anti-loop), faz fallback <code>PN ↔ LID</code> na decriptação e reenvia mensagens quando o destinatário devolve <code>&lt;receipt type="retry"&gt;</code> (forneça <code>getMessage</code> no <code>makeWASocket</code>). Também expõe <code>sock.purgeSignalSession()</code>, <code>sock.verifyLocalPreKeyHealth()</code>, <code>sock.resolveJidToPhone()</code> e o evento <code>'lid-mapping.update'</code>:
       </p>
       <pre><code>// Fornecer getMessage para reenvio automático em &lt;receipt type="retry"&gt;
 const sock = makeWASocket({
@@ -232,12 +260,16 @@ const sock = makeWASocket({
   getMessage: async (key) => await meuBanco.buscarMensagem(key),
 })
 
-// Repor 30 novas PreKeys manualmente no servidor WhatsApp
-await sock.uploadPreKeys(30)
+// Verificar saúde das PreKeys locais e repor se estiverem abaixo do mínimo
+const health = await sock.verifyLocalPreKeyHealth(5)
+console.log('PreKeys disponíveis:', health.availableCount, 'Repostas?', health.replenished)
 
-// Resolver PN &lt;-&gt; LID e purgar sessões corrompidas (Bad MAC)
-const pn = await sock.signalRepository?.lidMapping.getPNForLID('1234567890@lid')
-await sock.signalRepository?.deleteSession(['1234567890@lid', pn!])
+// Purgar manualmente uma sessão Signal corrompida (remove também par PN &lt;-&gt; LID)
+await sock.purgeSignalSession('1234567890@lid')
+
+// Resolução unificada LID &lt;-&gt; PN (cache, lidMapping, grupos e fallback USync)
+const phone = await sock.resolveJidToPhone('1234567890@lid')
+console.log('Telefone resolvido:', phone)
 
 // Ouvir novos mapeamentos LID &lt;-&gt; PN descobertos automaticamente
 sock.on('lid-mapping.update', ({ lid, pn }) =&gt; {
@@ -248,7 +280,7 @@ sock.on('lid-mapping.update', ({ lid, pn }) =&gt; {
       <p data-i18n="ev.s5p">
         O cliente fornece métodos assíncronos de consulta direta ao protocolo WhatsApp Web Multi-Device (<code>usync</code>, <code>w:profile:picture</code>, <code>w:g2</code>, <code>w:sync:app:state</code>, <code>PLACEHOLDER_MESSAGE_RESEND</code> e <code>HISTORY_SYNC_ON_DEMAND</code>). Além disso, mensagens recebidas com <code>&lt;unavailable&gt;</code> disparam <code>requestPlaceholderResend()</code> automaticamente, e notificações <code>server_sync</code> / <code>APP_STATE_SYNC_KEY_SHARE</code> sincronizam contatos da agenda e estados de chats (fixados, arquivados, silenciados):
       </p>
-      <pre><code>// 1. Verificar se um número existe no WhatsApp e obter o JID oficial
+      <pre data-wa-preview="starred"><code>// 1. Verificar se um número existe no WhatsApp e obter o JID oficial
 const [check] = await sock.onWhatsApp('5511999999999')
 if (check?.exists) console.log('JID oficial:', check.jid)
 
@@ -279,22 +311,41 @@ await sock.requestPlaceholderResend({
   fromMe: false,
 })
 
-// 8. Ressincronizar App State (contatos da agenda, chats fixados/arquivados/silenciados)
-await sock.resyncAppState() // ou coleções específicas: ['regular_high', 'critical_block']</code></pre>
+// 8. Ressincronizar App State (contatos da agenda, chats fixados/arquivados/silenciados, estrelas)
+await sock.resyncAppState() // ou coleções específicas: ['regular_high', 'critical_block']
+
+// 9. Marcar/desmarcar mensagem com estrela via App State Sync (regular_high)
+await sock.chatModify(
+  {
+    star: {
+      messages: [{ id: 'ID_DA_MENSAGEM', fromMe: false }],
+      star: true,
+    },
+  },
+  jid
+)
+// ou diretamente via helper dedicado:
+await sock.starMessage(jid, { id: 'ID_DA_MENSAGEM', fromMe: false }, true)</code></pre>
 
       <h2><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> <span data-i18n="ev.s6">6. Eventos Completos de Sincronização (Histórico, Presença, Contatos, Chats e Grupos)</span></h2>
       <p data-i18n="ev.s6p1">
         Todos os eventos abaixo podem ser assinados tanto por <code>sock.on(...)</code> quanto por <code>sock.ev.on(...)</code> (alias de compatibilidade):
       </p>
       <p data-i18n="ev.s6p2">
-        Os chunks de <code>HistorySync</code> são baixados da CDN com <strong>retry/backoff exponencial e fallback automático via <code>media_conn</code></strong> (enviando <code>&lt;receipt type="peer_msg"&gt;</code> apenas após a conclusão do download) e processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code> (sem duplicar mensagens dentro de <code>chat.messages</code> — todas vêm em <code>event.messages</code>), e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> em conversas diretas e <code>key.participantAlt</code> em grupos (<code>@g.us</code>). O campo <code>isLatest: true</code> é emitido apenas ao concluir a fase final configurada (<code>FULL</code> quando <code>syncFullHistory: true</code>, ou <code>RECENT</code> por padrão).
+        Os chunks de <code>HistorySync</code> são baixados da CDN com <strong>retry/backoff exponencial e fallback automático via <code>media_conn</code></strong> (enviando <code>&lt;receipt type="peer_msg"&gt;</code> apenas após a conclusão do download) e processados em <strong>fila serializada (FIFO)</strong>, garantindo que mapeamentos <code>LID ↔ PN</code> de chunks iniciais (como <code>INITIAL_BOOTSTRAP</code>) sejam persistidos no <code>lidMapping</code> antes da emissão de chunks subsequentes (<code>RECENT</code> / <code>FULL</code>). Cada item em <code>event.chats</code> preserva <code>pnJid</code> e <code>lidJid</code> (sem duplicar mensagens dentro de <code>chat.messages</code> — todas vêm em <code>event.messages</code>), e as mensagens históricas recebem automaticamente <code>key.remoteJidAlt</code> em conversas diretas e <code>key.participantAlt</code> em grupos (<code>@g.us</code>). O evento consolidado <code>'messaging-history.complete'</code> é emitido quando a fase final termina (<code>completed</code>) ou quando o watchdog por inatividade (<code>historySyncIdleTimeoutMs</code>) dispara.
       </p>
       <pre><code>import makeWASocket, { HistorySyncType } from '@cdteam/cdwa'
 
 const sock = makeWASocket({
   auth,
   syncFullHistory: true,
+  historySyncIdleTimeoutMs: 15_000,
   shouldSyncHistoryMessage: ({ syncType }) => syncType !== HistorySyncType.FULL,
+})
+
+// Conclusão consolidada ou timeout de inatividade do HistorySync
+sock.on('messaging-history.complete', ({ reason, chunksProcessed, totalMessages }) => {
+  console.log(`Sync finalizado (${reason}): ${chunksProcessed} chunks, ${totalMessages} msgs`)
 })
 
 // Histórico inicial, recente ou sob demanda (chats, contatos e mensagens)
@@ -312,10 +363,10 @@ sock.on('messaging-history.set', ({ chats, contacts, messages, syncType, progres
   }
 })
 
-// Edições de mensagem e recibos de entrega/leitura/reprodução
+// Edições de mensagem, estrelas (App State) e recibos de entrega/leitura/reprodução
 sock.on('messages.update', (updates) => {
   for (const { key, update } of updates) {
-    console.log('Atualização:', key.id, update.status, update.message)
+    console.log('Atualização:', key.id, update.status, update.starred, update.message)
   }
 })
 

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Modificação de Mensagens - CDWA</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" type="image/png" href="image/logotipo.png">
+  <script src="i18n/i18n.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a href="index.html" class="brand">
+      <img src="image/logotipo.png" alt="CDWA" class="brand-logo">
+      <span>CDWA</span>
+      <span class="brand-badge">v0.4.0</span>
+    </a>
+
+    <div class="nav-title" data-i18n="nav.gettingStarted">Primeiros Passos</div>
+    <ul class="nav-list">
+      <li class="nav-item"><a href="index.html" class="nav-link" data-i18n="nav.overview">Visão Geral</a></li>
+      <li class="nav-item"><a href="getting-started.html" class="nav-link" data-i18n="nav.quickStart">Início Rápido</a></li>
+    </ul>
+
+    <div class="nav-title" data-i18n="nav.auth">Autenticação</div>
+    <ul class="nav-list">
+      <li class="nav-item"><a href="authentication.html" class="nav-link" data-i18n="nav.authConn">Autenticação & Conexão</a></li>
+      <li class="nav-item"><a href="cache-store.html" class="nav-link" data-i18n="nav.cache">Cache em Memória (E/S)</a></li>
+    </ul>
+
+    <div class="nav-title" data-i18n="nav.core">Conceitos Centrais</div>
+    <ul class="nav-list">
+      <li class="nav-item"><a href="architecture.html" class="nav-link" data-i18n="nav.arch">Arquitetura & Segurança</a></li>
+      <li class="nav-item"><a href="safety.html" class="nav-link" data-i18n="nav.safety">Segurança</a></li>
+    </ul>
+
+    <div class="nav-title" data-i18n="nav.dev">Desenvolvimento</div>
+    <ul class="nav-list">
+      <li class="nav-item"><a href="sending-messages.html" class="nav-link" data-i18n="nav.sending">Envio de Mensagens</a></li>
+      <li class="nav-item"><a href="message-modification.html" class="nav-link active" data-i18n="nav.modifying">Modificação de Mensagens</a></li>
+      <li class="nav-item"><a href="events.html" class="nav-link" data-i18n="nav.events">Eventos & Conexão</a></li>
+    </ul>
+  </aside>
+
+  <div class="main-wrapper">
+    <header class="header">
+      <div class="lang-switch">
+        <svg class="icon icon-muted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <select class="lang-select" data-lang-select aria-label="Idioma / Language">
+          <option value="pt-BR">Português (BR)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+      </div>
+      <a href="index.html" data-i18n="header.backHome">← Voltar para Início</a>
+      <a href="https://github.com/CDTeamMods/CDWa" target="_blank" rel="noopener">GitHub ↗</a>
+    </header>
+
+    <main class="content">
+      <h1><svg class="icon icon-accent" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> <span data-i18n="mod.h1">Modificação de Mensagens &amp; Ações de Chat</span></h1>
+      <p data-i18n="mod.intro">
+        O CDWA oferece métodos dedicados para editar e apagar mensagens enviadas (<code>ProtocolMessage</code>), sincronizar ações de chat e estrelas com o celular via <strong>App State Sync</strong> (<code>chatModify</code>), e gerar prévias de link automaticamente (<code>autoLinkPreview</code>).
+      </p>
+
+      <h2 data-i18n="mod.s1">1. Editar Mensagens</h2>
+      <p data-i18n="mod.s1p">
+        Use <code>sock.editMessage(jid, key, newText, options?)</code> ou envie diretamente via <code>sock.sendMessage(jid, { edit: key, text: newText })</code>. O protocolo gera uma <code>ProtocolMessage</code> do tipo <code>MESSAGE_EDIT</code> cifrada com Signal E2EE (1:1 e grupos).
+      </p>
+      <pre data-wa-preview="edited"><code>// Método dedicado
+await sock.editMessage(
+  jid,
+  { remoteJid: jid, id: 'ID_DA_MENSAGEM', fromMe: true },
+  'Texto atualizado com sucesso!'
+)
+
+// Ou via sendMessage()
+await sock.sendMessage(jid, {
+  edit: { remoteJid: jid, id: 'ID_DA_MENSAGEM', fromMe: true },
+  text: 'Texto atualizado com sucesso!',
+})</code></pre>
+
+      <h2 data-i18n="mod.s2">2. Apagar Mensagens para Todos</h2>
+      <p data-i18n="mod.s2p">
+        Use <code>sock.deleteMessage(jid, key, options?)</code> ou <code>sock.sendMessage(jid, { delete: key })</code> para revogar uma mensagem em conversas individuais ou grupos via <code>ProtocolMessageType.REVOKE</code>.
+      </p>
+      <pre data-wa-preview="deleted"><code>// Método dedicado
+await sock.deleteMessage(jid, {
+  remoteJid: jid,
+  id: 'ID_DA_MENSAGEM',
+  fromMe: true,
+})
+
+// Ou via sendMessage()
+await sock.sendMessage(jid, {
+  delete: { remoteJid: jid, id: 'ID_DA_MENSAGEM', fromMe: true },
+})</code></pre>
+
+      <h2 data-i18n="mod.s3">3. Ações de Chat &amp; Favoritos</h2>
+      <p data-i18n="mod.s3p">
+        O método <code>sock.chatModify(mod, jid)</code> publica patches criptografados no servidor (<code>w:sync:app:state</code>), mantendo estrelas, silenciamento, fixação, arquivamento e leitura sincronizados com o aparelho principal e emitindo <code>messages.update</code> / <code>chats.update</code> localmente.
+      </p>
+
+      <h3 data-i18n="mod.s3sub1">3.1 Marcar ou Desmarcar com Estrela</h3>
+      <pre data-wa-preview="starred"><code>// Via chatModify
+await sock.chatModify(
+  {
+    star: {
+      messages: [{ id: 'ID_DA_MENSAGEM', fromMe: false }],
+      star: true,
+    },
+  },
+  jid
+)
+
+// Ou usando o helper direto
+await sock.starMessage(jid, { id: 'ID_DA_MENSAGEM', fromMe: false }, true)</code></pre>
+
+      <h3 data-i18n="mod.s3sub2">3.2 Mutar, Fixar, Arquivar e Marcar como Lida</h3>
+      <pre><code>// Silenciar por 8 horas (timestamp em ms) ou passar null para desmutar
+await sock.chatModify({ mute: Date.now() + 8 * 60 * 60 * 1000 }, jid)
+await sock.chatModify({ mute: null }, jid)
+
+// Fixar, arquivar e marcar como lida (coleção regular_low)
+await sock.chatModify({ pin: true }, jid)
+await sock.chatModify({ archive: true }, jid)
+await sock.chatModify({ markRead: true }, jid)
+
+// Combinando múltiplas ações em uma única chamada
+await sock.chatModify(
+  {
+    mute: Date.now() + 24 * 60 * 60 * 1000,
+    pin: true,
+    archive: false,
+    markRead: true,
+  },
+  jid
+)</code></pre>
+
+      <h2 data-i18n="mod.s4">4. Link Preview Automático</h2>
+      <p data-i18n="mod.s4p">
+        Quando uma mensagem de texto contém uma URL <code>http://</code> ou <code>https://</code>, o CDWA pode buscar automaticamente as meta tags Open Graph (<code>og:title</code>, <code>og:description</code>, <code>og:image</code>) e montar o <code>linkPreview</code> com timeout seguro e fallback silencioso.
+      </p>
+      <pre data-wa-preview="text-link"><code>import makeWASocket, { generateLinkPreview } from '@cdteam/cdwa'
+
+// Opção A: habilitar globalmente no socket
+const sock = makeWASocket({
+  auth,
+  autoLinkPreview: true,
+})
+
+// Opção B: habilitar apenas em uma mensagem específica
+await sock.sendMessage(
+  jid,
+  { text: 'Confira a documentação: https://cdwa.cdteambr.com/' },
+  { autoLinkPreview: true }
+)
+
+// Opção C: gerar manualmente usando o helper exportado
+const preview = await generateLinkPreview('https://cdwa.cdteambr.com/', {
+  timeoutMs: 4000,
+})</code></pre>
+    </main>
+
+    <footer data-i18n="footer.mit">
+      Documentação gerada para GitHub Pages • Licença MIT
+    </footer>
+  </div>
+</body>
+</html>

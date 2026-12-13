@@ -120,6 +120,100 @@ export async function fetchLatestWaWebVersion(
   }
 }
 
+/**
+ * Tempo de vida padrão do cache em memória para resolução da versão do WhatsApp Web (6 horas).
+ */
+export const DEFAULT_WA_VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000
+
+/**
+ * Opções para `resolveWaWebVersion()`.
+ */
+export interface ResolveWAVersionOptions {
+  /** Tempo de vida do cache em memória em milissegundos (Padrão: 6 horas) */
+  ttlMs?: number
+  /** Timeout da consulta HTTP em milissegundos (Padrão: 10000ms) */
+  timeoutMs?: number
+  /** Quando `true`, ignora o cache em memória e força uma nova consulta remota */
+  forceRefresh?: boolean
+}
+
+/**
+ * Resultado retornado por `resolveWaWebVersion()`.
+ */
+export interface WAVersionResolveResult {
+  /** Versão resolvida no formato `[major, minor, patch]` */
+  version: WAVersion
+  /** `true` quando a versão foi obtida do endpoint oficial (ao vivo ou via cache válido); `false` em fallback */
+  isLatest: boolean
+  /** `true` quando o valor foi retornado a partir do cache em memória */
+  fromCache: boolean
+  /** Erro ocorrido durante a consulta remota em caso de fallback */
+  error?: unknown
+}
+
+let cachedWaVersion: { version: WAVersion; isLatest: boolean; expiresAt: number } | null = null
+
+/**
+ * Limpa o cache em memória da resolução de versão do WhatsApp Web (útil em testes).
+ */
+export function clearWaWebVersionCache(): void {
+  cachedWaVersion = null
+}
+
+/**
+ * Resolve a versão do WhatsApp Web utilizando cache em memória com TTL e fallback seguro para `DEFAULT_WA_VERSION`.
+ *
+ * @param options - Opções de TTL, timeout e `forceRefresh`.
+ * @returns Resultado contendo `version`, `isLatest`, `fromCache` e opcionalmente `error`.
+ */
+export async function resolveWaWebVersion(
+  options: ResolveWAVersionOptions = {}
+): Promise<WAVersionResolveResult> {
+  const ttlMs = options.ttlMs ?? DEFAULT_WA_VERSION_CACHE_TTL_MS
+  const timeoutMs = options.timeoutMs ?? 10_000
+  const now = Date.now()
+
+  if (!options.forceRefresh && cachedWaVersion && now < cachedWaVersion.expiresAt) {
+    return {
+      version: [...cachedWaVersion.version] as WAVersion,
+      isLatest: cachedWaVersion.isLatest,
+      fromCache: true,
+    }
+  }
+
+  const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : undefined
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new Error(`Timed out resolving WhatsApp Web version after ${timeoutMs}ms`))
+        }, timeoutMs)
+      : undefined
+  timer?.unref?.()
+
+  try {
+    const result = await fetchLatestWaWebVersion(controller ? { signal: controller.signal } : {})
+
+    if (result.isLatest && ttlMs > 0) {
+      cachedWaVersion = {
+        version: [...result.version] as WAVersion,
+        isLatest: true,
+        expiresAt: Date.now() + ttlMs,
+      }
+    }
+
+    return {
+      version: [...result.version] as WAVersion,
+      isLatest: result.isLatest,
+      fromCache: false,
+      ...(result.error !== undefined ? { error: result.error } : {}),
+    }
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
+    }
+  }
+}
+
 const PLATFORM_TYPE_MAP: Record<string, number> = {
   CHROME: 1,
   FIREFOX: 2,

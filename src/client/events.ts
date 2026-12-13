@@ -22,6 +22,7 @@ export interface MessageUpdateItem {
   key: WAMessageKey
   update: Partial<WAMessage> & {
     status?: WAMessageStatusValue
+    starred?: boolean
   }
 }
 
@@ -109,6 +110,19 @@ export interface MessagingHistorySetEvent {
   progress?: number
   syncType?: HistorySyncTypeValue | number
   peerDataRequestSessionId?: string
+}
+
+/**
+ * Payload emitido em `'messaging-history.complete'` quando o ciclo de sincronização de histórico
+ * é concluído (`isLatest === true`) ou atinge o tempo limite de inatividade (`historySyncIdleTimeoutMs`).
+ */
+export interface MessagingHistoryCompleteEvent {
+  reason: 'completed' | 'idle_timeout' | 'idle_timeout_without_full'
+  chunksProcessed: number
+  totalChats: number
+  totalContacts: number
+  totalMessages: number
+  lastSyncType?: number
 }
 
 function asNonEmptyString(val: unknown): string | undefined {

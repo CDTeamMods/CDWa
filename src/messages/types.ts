@@ -39,8 +39,8 @@ export interface TextMessageContent {
   text: string
   /** Lista de JIDs mencionados no corpo da mensagem */
   mentions?: string[]
-  /** Metadados de prévia de link (OpenGraph); informe `null` para desativar explicitamente */
-  linkPreview?: LinkPreviewInput | null
+  /** Metadados de prévia de link (OpenGraph); informe `null` ou `false` para desativar explicitamente */
+  linkPreview?: LinkPreviewInput | boolean | null
 }
 
 /**
@@ -54,9 +54,38 @@ export interface MediaUploadSource {
 }
 
 /**
+ * Metadados completos de mídia já criptografada e enviada à CDN da Meta (`mmg.whatsapp.net`),
+ * permitindo reutilização direta em múltiplos envios sem baixar/re-criptografar/re-enviar.
+ */
+export interface PreUploadedMedia {
+  /** URL completa retornada pela CDN da Meta */
+  url: string
+  /** Caminho relativo na CDN da Meta */
+  directPath: string
+  /** Chave simétrica de 32 bytes usada para criptografar a mídia */
+  mediaKey: Uint8Array
+  /** Hash SHA-256 do arquivo original (plaintext) */
+  fileSha256: Uint8Array
+  /** Hash SHA-256 do arquivo criptografado (ciphertext + mac) */
+  fileEncSha256: Uint8Array
+  /** Tamanho em bytes do arquivo original */
+  fileLength: number
+  /** Tipo MIME opcional */
+  mimetype?: string
+  /** Largura em pixels (opcional) */
+  width?: number
+  /** Altura em pixels (opcional) */
+  height?: number
+  /** Duração em segundos (opcional) */
+  seconds?: number
+  /** Timestamp da mediaKey retornado pela CDN (opcional) */
+  mediaKeyTimestamp?: number
+}
+
+/**
  * Tipos de entrada aceitos para payloads de mídia.
  */
-export type MediaData = Uint8Array | Buffer | MediaUploadSource
+export type MediaData = Uint8Array | Buffer | MediaUploadSource | PreUploadedMedia
 
 /**
  * Mensagem de imagem com legenda opcional.
@@ -78,6 +107,8 @@ export interface ImageMessageContent {
   viewOnce?: boolean
   /** JIDs mencionados na legenda */
   mentions?: string[]
+  /** Metadados de mídia já enviada à CDN da Meta para reutilização sem novo upload */
+  uploadedMedia?: PreUploadedMedia
 }
 
 /**
@@ -106,6 +137,8 @@ export interface VideoMessageContent {
   viewOnce?: boolean
   /** JIDs mencionados na legenda */
   mentions?: string[]
+  /** Metadados de mídia já enviada à CDN da Meta para reutilização sem novo upload */
+  uploadedMedia?: PreUploadedMedia
 }
 
 /**
@@ -122,6 +155,8 @@ export interface AudioMessageContent {
   seconds?: number
   /** Forma de onda (waveform) opcional em bytes para notas de voz PTT */
   waveform?: Uint8Array
+  /** Metadados de mídia já enviada à CDN da Meta para reutilização sem novo upload */
+  uploadedMedia?: PreUploadedMedia
 }
 
 /**
@@ -138,6 +173,8 @@ export interface StickerMessageContent {
   height?: number
   /** Indica se a figurinha é animada */
   isAnimated?: boolean
+  /** Metadados de mídia já enviada à CDN da Meta para reutilização sem novo upload */
+  uploadedMedia?: PreUploadedMedia
 }
 
 /**
@@ -201,6 +238,8 @@ export interface DocumentMessageContent {
   pageCount?: number
   /** Miniatura JPEG em bytes (opcional) */
   jpegThumbnail?: Uint8Array | Buffer
+  /** Metadados de mídia já enviada à CDN da Meta para reutilização sem novo upload */
+  uploadedMedia?: PreUploadedMedia
 }
 
 /**
@@ -268,6 +307,33 @@ export interface ReactionMessageContent {
 }
 
 /**
+ * Chave de identificação de uma mensagem alvo (compatível com `WAMessageKey`).
+ */
+export type MessageKeyInput = Partial<WAMessageKey> & Pick<WAMessageKey, 'remoteJid' | 'id'>
+
+/**
+ * Apagar uma mensagem para todos (`ProtocolMessage` com `type: ProtocolMessageType.REVOKE`).
+ */
+export interface DeleteMessageContent {
+  /** Chave da mensagem a ser apagada para todos */
+  delete: MessageKeyInput
+}
+
+/**
+ * Editar o texto de uma mensagem enviada anteriormente (`ProtocolMessage` com `type: ProtocolMessageType.MESSAGE_EDIT`).
+ */
+export interface EditMessageContent {
+  /** Chave da mensagem original a ser editada */
+  edit: MessageKeyInput
+  /** Novo conteúdo textual da mensagem */
+  text: string
+  /** Lista opcional de JIDs mencionados no texto editado */
+  mentions?: string[]
+  /** Metadados opcionais de prévia de link no texto editado */
+  linkPreview?: LinkPreviewInput | boolean | null
+}
+
+/**
  * União de todos os tipos válidos de conteúdo aceitos pelo método `sendMessage`.
  */
 export type AnyMessageContent =
@@ -282,6 +348,8 @@ export type AnyMessageContent =
   | ContactMessageContent
   | ContactsArrayMessageContent
   | ReactionMessageContent
+  | DeleteMessageContent
+  | EditMessageContent
 
 /**
  * Callback responsável por fazer upload de mídia criptografada para os servidores CDN da Meta.
@@ -305,6 +373,10 @@ export interface MessageOptions {
     }
     message?: WAMessageContent | Record<string, unknown>
   }
+  /** Indica se a mensagem é encaminhada */
+  isForwarded?: boolean
+  /** Contagem de encaminhamentos da mensagem */
+  forwardingScore?: number
   /** Timestamp Unix personalizado (em segundos) para a mensagem */
   timestamp?: number
   /** Identificador personalizado para a mensagem (opcional) */
@@ -313,6 +385,8 @@ export interface MessageOptions {
   remoteBundle?: RemotePreKeyBundle
   /** Função customizada de upload para CDN da Meta (por padrão utiliza `sock.waUploadToServer`) */
   uploadMedia?: MediaUploadFn
+  /** Gera automaticamente a prévia de link (`linkPreview`) para URLs em mensagens de texto quando `linkPreview` não for informado explicitamente */
+  autoLinkPreview?: boolean
 }
 
 /**

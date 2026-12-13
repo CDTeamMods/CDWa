@@ -7,12 +7,15 @@ import {
   DisconnectError,
   DisconnectReason,
   getCompanionPlatformId,
+  getDisconnectStatusCode,
+  resolveWaWebVersion,
 } from '../socket/index.js'
 import { CryptoEngine, bytesToCrockford } from '../crypto/index.js'
 import {
   SignalEngine,
   DJB_KEY_PREFIX,
   encodeSenderKeyDistributionMessage,
+  jidToSignalAddress,
   padRandomMax16,
   type LIDPNPair,
   type RemotePreKeyBundle,
@@ -37,7 +40,9 @@ import {
   type EncryptedMediaResult,
   type MediaConnectionInfo,
   type MediaType,
+  type MediaUploadFn,
   type MediaUploadResult,
+  type MessageKeyInput,
   type MessageOptions,
   type MessagesUpsertEvent,
   type SendMessageResult,
@@ -61,6 +66,7 @@ import {
   type GroupUpdate,
   type MessageDeleteEvent,
   type MessageUpdateEvent,
+  type MessagingHistoryCompleteEvent,
   type MessagingHistorySetEvent,
   type PresenceUpdateEvent,
   type RetryReceiptKeysBundle,
@@ -68,6 +74,7 @@ import {
 import {
   ALL_WA_PATCH_NAMES,
   createAppStateSyncQueryNode,
+  createChatModifySyncdPatches,
   decodeSyncdMutations,
   decodeSyncdPatch,
   decodeSyncdSnapshot,
@@ -76,6 +83,8 @@ import {
   processSyncdMutationsToEvents,
   type AppStateSyncKeyRecord,
   type AppStateSyncVersionState,
+  type ChatModification,
+  type StarMessageItem,
   type SyncdMutationResult,
   type WAPatchName,
 } from './appState.js'
@@ -113,6 +122,7 @@ export interface ClientEvents {
   'messages.update': (updates: MessageUpdateEvent) => void
   'messages.delete': (event: MessageDeleteEvent) => void
   'messaging-history.set': (event: MessagingHistorySetEvent) => void
+  'messaging-history.complete': (event: MessagingHistoryCompleteEvent) => void
   'presence.update': (event: PresenceUpdateEvent) => void
   'contacts.upsert': (contacts: Contact[]) => void
   'contacts.update': (contacts: Array<Partial<Contact> & { id: string }>) => void
@@ -124,6 +134,9 @@ export interface ClientEvents {
   'group-participants.update': (event: GroupParticipantsUpdateEvent) => void
   'lid-mapping.update': (mapping: LIDPNPair) => void
 }
+
+/** Alias compatível para os eventos do `WhatsAppClient`. */
+export type WhatsAppClientEvents = ClientEvents
 
 /**
  * Resultado retornado por `sock.uploadPreKeys(count)` após persistência local e confirmação do servidor.
@@ -171,8 +184,17 @@ const WA_ADV_DEVICE_SIG_PREFIX = new Uint8Array([6, 1])
 const WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX = new Uint8Array([6, 5])
 const DEFAULT_MAX_MSG_RETRY_COUNT = 5
 const MSG_RETRY_TTL_MS = 5 * 60 * 1000
+const SESSION_RECOVERY_COOLDOWN_MS = 30_000
+const PREKEY_HEALTH_COOLDOWN_MS = 30_000
+const LOCAL_PREKEY_HEALTH_SCAN_WINDOW = 200
 const USER_DEVICES_CACHE_TTL_MS = 5 * 60 * 1000
 const GROUP_METADATA_CACHE_TTL_MS = 5 * 60 * 1000
+const TERMINAL_DISCONNECT_CODES = new Set<number>([
+  DisconnectReason.loggedOut,
+  DisconnectReason.forbidden,
+  DisconnectReason.multideviceMismatch,
+  DisconnectReason.badSession,
+])
 
 function isDuplicateDecryptionError(errorText: string): boolean {
   return (
@@ -188,6 +210,87 @@ function shouldForceRetryKeysForError(errorText: string): boolean {
     errorText.includes('Bad MAC') ||
     errorText.includes('No matching sessions')
   )
+}
+
+function isSessionCorruptionError(errorText: string): boolean {
+  return (
+    errorText.includes('Bad MAC') ||
+    errorText.includes('Invalid MAC') ||
+    errorText.includes('No matching sessions')
+  )
+}
+
+function isPreKeyHealthError(errorText: string): boolean {
+  return (
+    errorText.includes('Invalid PreKey ID') ||
+    errorText.includes('Missing SignedPreKey')
+  )
+}
+
+function extractPhoneDigitsFromJid(jid: string): string | null {
+  if (!jid || typeof jid !== 'string') return null
+  const trimmed = jid.trim()
+  if (!trimmed) return null
+
+  if (!trimmed.includes('@')) {
+    const digits = trimmed.replace(/\D/g, '')
+    return digits.length > 0 ? digits : null
+  }
+
+  const [userPart = '', server = ''] = trimmed.split('@')
+  if (server !== 's.whatsapp.net' && server !== 'c.us') {
+    return null
+  }
+  const [user = ''] = userPart.split(':')
+  const digits = user.replace(/\D/g, '')
+  return digits.length > 0 ? digits : null
+}
+
+function extractPnFromLidUsyncResponse(iqNode: BinaryNode, targetBaseLid: string): string | null {
+  const usyncNode = BinaryProtocol.getChildNode(iqNode, 'usync')
+  const listNode = usyncNode ? BinaryProtocol.getChildNode(usyncNode, 'list') : undefined
+  if (!listNode) return null
+
+  const users = BinaryProtocol.getChildrenNodes(listNode, 'user')
+  for (const userNode of users) {
+    const userJid = typeof userNode.attrs.jid === 'string' ? userNode.attrs.jid.trim() : ''
+    if (!userJid) continue
+
+    const contactNode = BinaryProtocol.getChildNode(userNode, 'contact')
+    const lidNode = BinaryProtocol.getChildNode(userNode, 'lid')
+    const pnNode = BinaryProtocol.getChildNode(userNode, 'pn')
+
+    if (!userJid.endsWith('@lid')) {
+      const pnDigits = extractPhoneDigitsFromJid(userJid)
+      if (!pnDigits) continue
+      const rawLidVal = typeof lidNode?.attrs.val === 'string' ? lidNode.attrs.val.trim() : ''
+      const lidMatches =
+        rawLidVal.length > 0 && normalizeUserJid(rawLidVal) === targetBaseLid
+      const singleInContact = users.length === 1 && contactNode?.attrs.type === 'in'
+      if (lidMatches || singleInContact) {
+        return normalizeUserJid(userJid)
+      }
+      continue
+    }
+
+    if (normalizeUserJid(userJid) === targetBaseLid) {
+      const candidates = [
+        typeof pnNode?.attrs.val === 'string' ? pnNode.attrs.val : undefined,
+        typeof contactNode?.attrs.jid === 'string' ? contactNode.attrs.jid : undefined,
+        typeof contactNode?.attrs.val === 'string' ? contactNode.attrs.val : undefined,
+        typeof contactNode?.content === 'string' ? contactNode.content : undefined,
+      ]
+      for (const candidate of candidates) {
+        if (!candidate) continue
+        const normalizedCandidate = normalizeUserJid(candidate)
+        if (extractPhoneDigitsFromJid(normalizedCandidate)) {
+          return normalizedCandidate
+        }
+      }
+    }
+  }
+
+  return null
 }
 
 function concatUint8Arrays(...arrays: Uint8Array[]): Uint8Array {
@@ -366,14 +469,32 @@ export class WhatsAppClient extends EventEmitter {
   public readonly safeQueue: SafeMessageQueue
   public readonly presence: PresenceSimulator
   private isLoggingOut = false
+  private isManualDisconnect = false
   private hasOpenedSession = false
+  private reconnectAttempts = 0
+  private reconnectTimer: NodeJS.Timeout | null = null
+  private stableSessionTimer: NodeJS.Timeout | null = null
   private mediaConnCache: MediaConnectionInfo | null = null
   private preKeyUploadChain: Promise<void> = Promise.resolve()
   private incomingMessageChain: Promise<void> = Promise.resolve()
   private historySyncChain: Promise<void> = Promise.resolve()
+  private historySyncIdleTimer: NodeJS.Timeout | null = null
+  private pendingHistorySyncCount = 0
+  private historySyncState = {
+    chunksProcessed: 0,
+    totalChats: 0,
+    totalContacts: 0,
+    totalMessages: 0,
+    lastSyncType: undefined as number | undefined,
+    sawFull: false,
+    completed: false,
+  }
   private appStateSyncChain: Promise<void> = Promise.resolve()
   private processedMessageIds: Map<string, { fromMe: boolean; ignored: boolean }> = new Map()
   private msgRetryCounterMap: Map<string, { count: number; expiresAt: number }> = new Map()
+  private sessionPurgeCooldownMap: Map<string, number> = new Map()
+  private preKeyHealthCooldownUntil = 0
+  private resolvedPhoneCache: Map<string, string> = new Map()
   private userDevicesCache: Map<string, { devices: string[]; expiresAt: number }> = new Map()
   private groupMetadataCache: Map<string, { metadata: GroupMetadata; expiresAt: number }> = new Map()
   private knownSenderKeyMemoryGroups: Set<string> = new Set()
@@ -444,8 +565,16 @@ export class WhatsAppClient extends EventEmitter {
   public setAuthState(auth: AuthenticationState): void {
     this.auth = auth
     this.signal = new SignalEngine(auth.keys, auth.creds)
+    this.signal.setOnLidMappingsStored((pairs) => {
+      for (const pair of pairs) {
+        this.updateResolvedPhoneCacheFromPair(pair)
+      }
+    })
     this.processedMessageIds.clear()
     this.msgRetryCounterMap.clear()
+    this.sessionPurgeCooldownMap.clear()
+    this.preKeyHealthCooldownUntil = 0
+    this.resolvedPhoneCache.clear()
     this.userDevicesCache.clear()
     this.groupMetadataCache.clear()
     this.knownSenderKeyMemoryGroups.clear()
@@ -473,6 +602,36 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * Indica se o transporte cifrado Noise do socket subjacente está pronto para envio de stanzas.
+   */
+  public isTransportReady(): boolean {
+    return this.socket.isTransportReady()
+  }
+
+  /**
+   * Aguarda a conclusão do handshake Noise até que o transporte esteja pronto para envio de stanzas.
+   *
+   * @param timeoutMs - Tempo máximo de espera em milissegundos (Padrão: `15000ms`).
+   */
+  public waitForTransportReady(timeoutMs?: number): Promise<void> {
+    return this.socket.waitForTransportReady(timeoutMs)
+  }
+
+  /**
+   * Envia uma stanza estruturada pelo socket subjacente, aguardando o handshake caso esteja em andamento.
+   */
+  public sendNode(node: BinaryNode): void | Promise<void> {
+    return this.socket.sendNode(node)
+  }
+
+  /**
+   * Envia uma stanza IQ pelo socket subjacente e aguarda a resposta correspondente.
+   */
+  public query(node: BinaryNode, timeoutMs?: number): Promise<BinaryNode> {
+    return this.socket.query(node, timeoutMs)
+  }
+
+  /**
    * Configura os ouvintes de eventos internos do WebSocket e propaga para a instância do cliente.
    *
    * @internal
@@ -481,11 +640,25 @@ export class WhatsAppClient extends EventEmitter {
     this.socket.on('connection.update', (update: ConnectionUpdate) => {
       if (update.connection === 'close') {
         this.clearQrTimer()
+        this.clearStableSessionTimer()
+        this.clearHistorySyncTimer()
         this.hasOpenedSession = false
-      }
-      if (this.isLoggingOut && update.connection === 'close') {
+        if (this.isLoggingOut) {
+          return
+        }
+        this.emit('connection.update', update)
+        this.scheduleReconnectIfNeeded(update.lastDisconnect?.error)
         return
       }
+
+      if (update.connection === 'open') {
+        if (this.socket.connectionState === 'connecting' && !this.socket.isTransportReady()) {
+          return
+        }
+        this.emitConnectionOpen(update)
+        return
+      }
+
       this.emit('connection.update', update)
     })
 
@@ -500,6 +673,21 @@ export class WhatsAppClient extends EventEmitter {
     this.socket.on('error', (err: Error) => {
       this.emit('error', err)
     })
+
+    this.on('lid-mapping.update', (mapping: LIDPNPair) => {
+      this.updateResolvedPhoneCacheFromPair(mapping)
+    })
+  }
+
+  private updateResolvedPhoneCacheFromPair(mapping: LIDPNPair): void {
+    const baseLid = this.normalizeLidUserJid(mapping.lid)
+    if (!baseLid) return
+    const digits = extractPhoneDigitsFromJid(mapping.pn)
+    if (digits) {
+      this.resolvedPhoneCache.set(baseLid, digits)
+    } else {
+      this.resolvedPhoneCache.delete(baseLid)
+    }
   }
 
   /**
@@ -514,6 +702,197 @@ export class WhatsAppClient extends EventEmitter {
    */
   private async onHandshakeComplete(): Promise<void> {
     // Aguarda `<success>` (sessão autenticada) ou `<iq xmlns="md"><pair-device>` (novo pareamento)
+  }
+
+  /**
+   * Cancela o temporizador de reconexão pendente.
+   *
+   * @internal
+   */
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+  }
+
+  /**
+   * Cancela o temporizador de detecção de sessão estável.
+   *
+   * @internal
+   */
+  private clearStableSessionTimer(): void {
+    if (this.stableSessionTimer) {
+      clearTimeout(this.stableSessionTimer)
+      this.stableSessionTimer = null
+    }
+  }
+
+  /**
+   * Cancela todos os temporizadores de reconexão e sessão estável.
+   *
+   * @internal
+   */
+  private clearReconnectTimers(): void {
+    this.clearReconnectTimer()
+    this.clearStableSessionTimer()
+  }
+
+  /**
+   * Inicia o temporizador de sessão estável ao abrir a conexão: somente após permanecer conectado
+   * por `stableSessionMs` o contador de tentativas (`reconnectAttempts`) é zerado.
+   *
+   * @internal
+   */
+  private startStableSessionTimer(): void {
+    this.clearStableSessionTimer()
+    if (!this.config.autoReconnect) {
+      return
+    }
+    const stableSessionMs = this.config.reconnect?.stableSessionMs ?? 30_000
+    if (stableSessionMs <= 0) {
+      this.reconnectAttempts = 0
+      return
+    }
+    this.stableSessionTimer = setTimeout(() => {
+      this.stableSessionTimer = null
+      this.reconnectAttempts = 0
+    }, stableSessionMs)
+    this.stableSessionTimer.unref?.()
+  }
+
+  /**
+   * Emite `{ connection: 'open', ... }` após garantir que o transporte esteja pronto quando em conexão ativa
+   * e inicia o timer de sessão estável.
+   *
+   * @internal
+   */
+  private emitConnectionOpen(update: ConnectionUpdate): void {
+    this.emit('connection.update', update)
+    this.startStableSessionTimer()
+    if (this.auth?.creds.registered) {
+      this.resetHistorySyncCycle()
+      this.scheduleHistorySyncIdleTimer()
+    }
+  }
+
+  private resetHistorySyncCycle(): void {
+    this.clearHistorySyncTimer()
+    this.pendingHistorySyncCount = 0
+    this.historySyncState = {
+      chunksProcessed: 0,
+      totalChats: 0,
+      totalContacts: 0,
+      totalMessages: 0,
+      lastSyncType: undefined,
+      sawFull: false,
+      completed: false,
+    }
+  }
+
+  private clearHistorySyncTimer(): void {
+    if (this.historySyncIdleTimer) {
+      clearTimeout(this.historySyncIdleTimer)
+      this.historySyncIdleTimer = null
+    }
+  }
+
+  private scheduleHistorySyncIdleTimer(): void {
+    if (this.historySyncState.completed) {
+      return
+    }
+    this.clearHistorySyncTimer()
+    const timeoutMs = this.config.historySyncIdleTimeoutMs ?? 15_000
+    if (timeoutMs <= 0) {
+      return
+    }
+    this.historySyncIdleTimer = setTimeout(() => {
+      this.historySyncIdleTimer = null
+      if (this.historySyncState.completed) {
+        return
+      }
+      if (this.pendingHistorySyncCount > 0) {
+        this.scheduleHistorySyncIdleTimer()
+        return
+      }
+      if (this.historySyncState.chunksProcessed > 0) {
+        this.completeHistorySync(
+          this.historySyncState.sawFull ? 'idle_timeout' : 'idle_timeout_without_full'
+        )
+      }
+    }, timeoutMs)
+    this.historySyncIdleTimer.unref?.()
+  }
+
+  private completeHistorySync(reason: MessagingHistoryCompleteEvent['reason']): void {
+    if (this.historySyncState.completed) {
+      return
+    }
+    this.historySyncState.completed = true
+    this.clearHistorySyncTimer()
+    this.emit('messaging-history.complete', {
+      reason,
+      chunksProcessed: this.historySyncState.chunksProcessed,
+      totalChats: this.historySyncState.totalChats,
+      totalContacts: this.historySyncState.totalContacts,
+      totalMessages: this.historySyncState.totalMessages,
+      ...(this.historySyncState.lastSyncType !== undefined
+        ? { lastSyncType: this.historySyncState.lastSyncType }
+        : {}),
+    })
+  }
+
+  /**
+   * Agenda reconexão automática com backoff exponencial + jitter caso `autoReconnect` esteja ativo
+   * e o motivo da queda não seja manual ou terminal.
+   *
+   * @internal
+   */
+  private scheduleReconnectIfNeeded(error?: unknown): void {
+    if (this.config.autoReconnect !== true) {
+      return
+    }
+    if (this.isManualDisconnect || this.isLoggingOut || !this.auth) {
+      return
+    }
+    if (this.reconnectTimer) {
+      return
+    }
+
+    const statusCode = getDisconnectStatusCode(error)
+    if (statusCode !== undefined && TERMINAL_DISCONNECT_CODES.has(statusCode)) {
+      return
+    }
+
+    const maxRetries = this.config.reconnect?.maxRetries
+    if (maxRetries !== undefined && this.reconnectAttempts >= maxRetries) {
+      return
+    }
+
+    const baseDelayMs = this.config.reconnect?.baseDelayMs ?? 1_000
+    const maxDelayMs = this.config.reconnect?.maxDelayMs ?? 30_000
+    const connectionReplacedDelayMs = this.config.reconnect?.connectionReplacedDelayMs ?? 15_000
+
+    const isReplaced = statusCode === DisconnectReason.connectionReplaced
+    const effectiveBase = isReplaced ? connectionReplacedDelayMs : baseDelayMs
+    const effectiveMax = isReplaced ? Math.max(maxDelayMs, connectionReplacedDelayMs) : maxDelayMs
+
+    const expDelay = Math.min(effectiveMax, effectiveBase * Math.pow(2, this.reconnectAttempts))
+    const jitterFactor = 0.85 + Math.random() * 0.3
+    const delayMs = Math.max(0, Math.round(expDelay * jitterFactor))
+
+    this.reconnectAttempts += 1
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (this.isManualDisconnect || this.isLoggingOut) {
+        return
+      }
+      void this.connect().catch((err) => {
+        this.emit('error', err instanceof Error ? err : new Error(String(err)))
+      })
+    }, delayMs)
+    this.reconnectTimer.unref?.()
   }
 
   /**
@@ -976,8 +1355,31 @@ export class WhatsAppClient extends EventEmitter {
       return
     }
 
-    // 2. Expurga entradas vencidas e verifica o contador de retry com TTL de 5 min
     const now = Date.now()
+
+    // 1.1 Auto-recuperação de sessão corrompida (Bad MAC / Invalid MAC / No matching sessions) com cooldown
+    if (errors.some(isSessionCorruptionError)) {
+      const senderJid =
+        from.endsWith('@g.us') &&
+        typeof node.attrs.participant === 'string' &&
+        node.attrs.participant.length > 0
+          ? node.attrs.participant
+          : from
+      const cooldownKey = normalizeDeviceJid(senderJid)
+      const cooldownUntil = this.sessionPurgeCooldownMap.get(cooldownKey) ?? 0
+      if (now >= cooldownUntil) {
+        this.sessionPurgeCooldownMap.set(cooldownKey, now + SESSION_RECOVERY_COOLDOWN_MS)
+        await this.purgeSignalSession(senderJid).catch(() => undefined)
+      }
+    }
+
+    // 1.2 Auto-recuperação de saúde das PreKeys locais/servidor em background (Invalid PreKey ID / Missing SignedPreKey)
+    if (errors.some(isPreKeyHealthError) && now >= this.preKeyHealthCooldownUntil) {
+      this.preKeyHealthCooldownUntil = now + PREKEY_HEALTH_COOLDOWN_MS
+      void this.verifyLocalPreKeyHealth().catch(() => undefined)
+    }
+
+    // 2. Expurga entradas vencidas e verifica o contador de retry com TTL de 5 min
     for (const [id, entry] of this.msgRetryCounterMap) {
       if (entry.expiresAt <= now) {
         this.msgRetryCounterMap.delete(id)
@@ -1161,20 +1563,7 @@ export class WhatsAppClient extends EventEmitter {
     // Se `<keys>` estiver presente, remove a sessão antiga (e seu equivalente PN/LID)
     // para forçar novo handshake X3DH (`pkmsg`) com as chaves recebidas.
     if (keysNode) {
-      const toDelete = [targetDeviceJid]
-      const baseUser = normalizeUserJid(targetDeviceJid)
-      if (baseUser.endsWith('@s.whatsapp.net')) {
-        const lid = await this.signal.lidMapping.getLIDForPN(targetDeviceJid)
-        if (lid) {
-          toDelete.push(normalizeDeviceJid(lid))
-        }
-      } else if (baseUser.endsWith('@lid')) {
-        const pn = await this.signal.lidMapping.getPNForLID(targetDeviceJid)
-        if (pn) {
-          toDelete.push(normalizeDeviceJid(pn))
-        }
-      }
-      await this.signal.deleteSession(toDelete)
+      await this.purgeSignalSession(targetDeviceJid)
     }
 
     const { stanzaType, mediaTypeAttr } = this.inferMessageStanzaAttrs(originalMessage)
@@ -1566,131 +1955,160 @@ export class WhatsAppClient extends EventEmitter {
     downloadOptions?: DownloadMediaOptions,
     onProcessed?: () => void
   ): Promise<MessagingHistorySetEvent | null> {
+    this.pendingHistorySyncCount++
+    this.scheduleHistorySyncIdleTimer()
+
     const execute = async (): Promise<MessagingHistorySetEvent | null> => {
-      const shouldSync = this.config.shouldSyncHistoryMessage
-        ? this.config.shouldSyncHistoryMessage({
-            syncType: notification.syncType,
-            chunkOrder: notification.chunkOrder,
-            progress: notification.progress,
-          })
-        : this.config.syncFullHistory === true || notification.syncType !== HistorySyncType.FULL
+      let emittedEvent: MessagingHistorySetEvent | null = null
+      try {
+        const shouldSync = this.config.shouldSyncHistoryMessage
+          ? this.config.shouldSyncHistoryMessage({
+              syncType: notification.syncType,
+              chunkOrder: notification.chunkOrder,
+              progress: notification.progress,
+            })
+          : this.config.syncFullHistory === true || notification.syncType !== HistorySyncType.FULL
 
-      if (!shouldSync) {
-        onProcessed?.()
-        return null
-      }
-
-      let rawHistoryBytes: Uint8Array | undefined
-      if (
-        notification.initialHistBootstrapInlinePayload &&
-        notification.initialHistBootstrapInlinePayload.length > 0
-      ) {
-        rawHistoryBytes = notification.initialHistBootstrapInlinePayload
-      } else if (notification.mediaKey && notification.directPath) {
-        const effectiveDownloadOptions: DownloadMediaOptions = {
-          ...downloadOptions,
-          maxRetries: downloadOptions?.maxRetries ?? 3,
-          retryDelayMs: downloadOptions?.retryDelayMs ?? 500,
-          refreshMediaConn:
-            downloadOptions?.refreshMediaConn ??
-            (async (forceGet = false) => this.refreshMediaConn(forceGet)),
+        if (!shouldSync) {
+          onProcessed?.()
+          return null
         }
-        const stream = await downloadContentFromMessage(
-          {
-            mediaKey: notification.mediaKey,
-            directPath: notification.directPath,
-            fileSha256: notification.fileSha256,
-            fileEncSha256: notification.fileEncSha256,
-          },
-          'md-msg-hist',
-          effectiveDownloadOptions
+
+        let rawHistoryBytes: Uint8Array | undefined
+        if (
+          notification.initialHistBootstrapInlinePayload &&
+          notification.initialHistBootstrapInlinePayload.length > 0
+        ) {
+          rawHistoryBytes = notification.initialHistBootstrapInlinePayload
+        } else if (notification.mediaKey && notification.directPath) {
+          const effectiveDownloadOptions: DownloadMediaOptions = {
+            ...downloadOptions,
+            maxRetries: downloadOptions?.maxRetries ?? 3,
+            retryDelayMs: downloadOptions?.retryDelayMs ?? 500,
+            refreshMediaConn:
+              downloadOptions?.refreshMediaConn ??
+              (async (forceGet = false) => this.refreshMediaConn(forceGet)),
+          }
+          const stream = await downloadContentFromMessage(
+            {
+              mediaKey: notification.mediaKey,
+              directPath: notification.directPath,
+              fileSha256: notification.fileSha256,
+              fileEncSha256: notification.fileEncSha256,
+            },
+            'md-msg-hist',
+            effectiveDownloadOptions
+          )
+          const chunks: Buffer[] = []
+          for await (const chunk of stream) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+          }
+          rawHistoryBytes = new Uint8Array(Buffer.concat(chunks))
+        }
+
+        if (!rawHistoryBytes || rawHistoryBytes.length === 0) {
+          onProcessed?.()
+          return null
+        }
+
+        const decodedHistory = decodeHistorySync(rawHistoryBytes)
+
+        let knownLidMappings: LIDPNPair[] | undefined
+        if (this.signal) {
+          try {
+            const lidsToLookup = new Set<string>()
+            const pnsToLookup = new Set<string>()
+            const isNonUser = (jid: string) =>
+              jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+
+            for (const conv of decodedHistory.conversations) {
+              if (conv.id.endsWith('@lid')) {
+                lidsToLookup.add(conv.id)
+              } else if (conv.id && !isNonUser(conv.id)) {
+                pnsToLookup.add(conv.id)
+              }
+              for (const msg of conv.messages) {
+                const rjid = msg.key.remoteJid
+                if (rjid) {
+                  if (rjid.endsWith('@lid')) {
+                    lidsToLookup.add(rjid)
+                  } else if (!isNonUser(rjid)) {
+                    pnsToLookup.add(rjid)
+                  }
+                }
+                const participant = msg.key.participant
+                if (participant && !isNonUser(participant)) {
+                  if (participant.endsWith('@lid')) {
+                    lidsToLookup.add(participant)
+                  } else {
+                    pnsToLookup.add(participant)
+                  }
+                }
+              }
+            }
+
+            const resolved: LIDPNPair[] = []
+            for (const lid of lidsToLookup) {
+              const pn = await this.signal.lidMapping.getPNForLID(lid)
+              if (pn) resolved.push({ lid, pn })
+            }
+            for (const pn of pnsToLookup) {
+              const lid = await this.signal.lidMapping.getLIDForPN(pn)
+              if (lid) resolved.push({ lid, pn })
+            }
+            if (resolved.length > 0) {
+              knownLidMappings = resolved
+            }
+          } catch {
+            // Não bloqueia a emissão do histórico caso a consulta ao store de LID falhe
+          }
+        }
+
+        const { event, lidMappings } = buildHistorySyncEvent(
+          decodedHistory,
+          notification,
+          knownLidMappings,
+          { syncFullHistory: this.config.syncFullHistory === true }
         )
-        const chunks: Buffer[] = []
-        for await (const chunk of stream) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-        }
-        rawHistoryBytes = new Uint8Array(Buffer.concat(chunks))
-      }
 
-      if (!rawHistoryBytes || rawHistoryBytes.length === 0) {
+        if (this.signal && lidMappings.length > 0) {
+          try {
+            const stored = await this.signal.storeLIDPNMappings(lidMappings)
+            for (const mapping of stored) {
+              this.emit('lid-mapping.update', mapping)
+            }
+          } catch {
+            // Não bloqueia a emissão do histórico caso o store de LID falhe
+          }
+        }
+
         onProcessed?.()
-        return null
-      }
-
-      const decodedHistory = decodeHistorySync(rawHistoryBytes)
-
-      let knownLidMappings: LIDPNPair[] | undefined
-      if (this.signal) {
-        try {
-          const lidsToLookup = new Set<string>()
-          const pnsToLookup = new Set<string>()
-          const isNonUser = (jid: string) =>
-            jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
-
-          for (const conv of decodedHistory.conversations) {
-            if (conv.id.endsWith('@lid')) {
-              lidsToLookup.add(conv.id)
-            } else if (conv.id && !isNonUser(conv.id)) {
-              pnsToLookup.add(conv.id)
-            }
-            for (const msg of conv.messages) {
-              const rjid = msg.key.remoteJid
-              if (rjid) {
-                if (rjid.endsWith('@lid')) {
-                  lidsToLookup.add(rjid)
-                } else if (!isNonUser(rjid)) {
-                  pnsToLookup.add(rjid)
-                }
-              }
-              const participant = msg.key.participant
-              if (participant && !isNonUser(participant)) {
-                if (participant.endsWith('@lid')) {
-                  lidsToLookup.add(participant)
-                } else {
-                  pnsToLookup.add(participant)
-                }
-              }
-            }
+        this.emit('messaging-history.set', event)
+        emittedEvent = event
+        return event
+      } finally {
+        this.pendingHistorySyncCount = Math.max(0, this.pendingHistorySyncCount - 1)
+        if (emittedEvent) {
+          this.historySyncState.chunksProcessed += 1
+          this.historySyncState.totalChats += emittedEvent.chats.length
+          this.historySyncState.totalContacts += emittedEvent.contacts.length
+          this.historySyncState.totalMessages += emittedEvent.messages.length
+          if (emittedEvent.syncType !== undefined) {
+            this.historySyncState.lastSyncType = emittedEvent.syncType
+          }
+          if (emittedEvent.syncType === HistorySyncType.FULL) {
+            this.historySyncState.sawFull = true
           }
 
-          const resolved: LIDPNPair[] = []
-          for (const lid of lidsToLookup) {
-            const pn = await this.signal.lidMapping.getPNForLID(lid)
-            if (pn) resolved.push({ lid, pn })
+          if (emittedEvent.isLatest === true && this.pendingHistorySyncCount === 0) {
+            this.completeHistorySync('completed')
+          } else {
+            this.scheduleHistorySyncIdleTimer()
           }
-          for (const pn of pnsToLookup) {
-            const lid = await this.signal.lidMapping.getLIDForPN(pn)
-            if (lid) resolved.push({ lid, pn })
-          }
-          if (resolved.length > 0) {
-            knownLidMappings = resolved
-          }
-        } catch {
-          // Não bloqueia a emissão do histórico caso a consulta ao store de LID falhe
+        } else if (!this.historySyncState.completed && this.historySyncState.chunksProcessed > 0) {
+          this.scheduleHistorySyncIdleTimer()
         }
       }
-
-      const { event, lidMappings } = buildHistorySyncEvent(
-        decodedHistory,
-        notification,
-        knownLidMappings,
-        { syncFullHistory: this.config.syncFullHistory === true }
-      )
-
-      if (this.signal && lidMappings.length > 0) {
-        try {
-          const stored = await this.signal.storeLIDPNMappings(lidMappings)
-          for (const mapping of stored) {
-            this.emit('lid-mapping.update', mapping)
-          }
-        } catch {
-          // Não bloqueia a emissão do histórico caso o store de LID falhe
-        }
-      }
-
-      onProcessed?.()
-      this.emit('messaging-history.set', event)
-      return event
     }
 
     const resultPromise = this.historySyncChain.then(execute, execute)
@@ -1883,6 +2301,9 @@ export class WhatsAppClient extends EventEmitter {
           if (dispatched.chatsDelete.length > 0) {
             this.emit('chats.delete', dispatched.chatsDelete)
           }
+          if (dispatched.messagesUpdate.length > 0) {
+            this.emit('messages.update', dispatched.messagesUpdate)
+          }
           if (dispatched.newMeName && this.auth.creds.me) {
             await this.updateCreds({
               me: {
@@ -1903,6 +2324,125 @@ export class WhatsAppClient extends EventEmitter {
       () => undefined
     )
     return resultPromise
+  }
+
+  /**
+   * Envia uma modificação de conversa/mensagem via App State Sync (`star`, `mute`, `pin`, `archive`, `markRead`).
+   *
+   * @param mod - Modificação a aplicar (ex.: `{ mute: Date.now() + 3600_000 }`, `{ pin: true }`, `{ archive: true }`, `{ markRead: true }`, `{ star: ... }`).
+   * @param jid - JID da conversa alvo.
+   */
+  public async chatModify(mod: ChatModification, jid: string): Promise<void> {
+    const execute = async (): Promise<void> => {
+      if (!this.auth) {
+        throw new Error('Not authenticated: auth state is required for chatModify')
+      }
+      if (!jid) {
+        throw new Error('Target jid is required for chatModify')
+      }
+      if (mod.star !== undefined && (!Array.isArray(mod.star.messages) || mod.star.messages.length === 0)) {
+        throw new Error('chatModify requires at least one message in star.messages')
+      }
+      if (mod.mute !== undefined && mod.mute !== null && (!Number.isFinite(mod.mute) || mod.mute < 0)) {
+        throw new Error('chatModify mute must be a non-negative timestamp in ms or null')
+      }
+
+      const targetCollections: WAPatchName[] = []
+      if (mod.star !== undefined || mod.mute !== undefined) {
+        targetCollections.push('regular_high')
+      }
+      if (mod.pin !== undefined || mod.archive !== undefined || mod.markRead !== undefined) {
+        targetCollections.push('regular_low')
+      }
+      if (targetCollections.length === 0) {
+        throw new Error('chatModify requires at least one modification (star, mute, pin, archive, or markRead)')
+      }
+
+      const keyIdBase64 = this.auth.creds.myAppStateKeyId
+      if (!keyIdBase64) {
+        throw new Error('Missing myAppStateKeyId in auth.creds for chatModify')
+      }
+
+      const loadedKeys = await this.auth.keys.get<AppStateSyncKeyRecord>('app-state-sync-key', [
+        keyIdBase64,
+      ])
+      const keyRecord = loadedKeys[keyIdBase64]
+      if (!keyRecord) {
+        throw new Error(`App state sync key not found for keyId=${keyIdBase64}`)
+      }
+
+      const versionMap = await this.auth.keys.get<AppStateSyncVersionState>(
+        'app-state-sync-version',
+        targetCollections
+      )
+
+      const keyId = new Uint8Array(Buffer.from(keyIdBase64, 'base64'))
+      const result = createChatModifySyncdPatches({
+        jid,
+        mod,
+        keyId,
+        keyData: keyRecord.keyData,
+        versions: versionMap,
+      })
+
+      const queryNode = createAppStateSyncQueryNode(
+        result.patches.map((p) => ({
+          name: p.name,
+          version: p.currentVersion,
+          returnSnapshot: false,
+          patchBytes: p.built.patchBytes,
+        }))
+      )
+
+      const response = await this.socket.query(queryNode)
+      const parsedCollections = parseAppStateSyncResponse(response)
+
+      const versionUpdates: Record<string, AppStateSyncVersionState> = {}
+      for (const p of result.patches) {
+        const returnedCol = parsedCollections.find((col) => col.name === p.name)
+        const finalVersion =
+          returnedCol && returnedCol.version >= p.built.nextVersion
+            ? returnedCol.version
+            : p.built.nextVersion
+        versionUpdates[p.name] = {
+          version: finalVersion,
+          hash: p.built.nextHash,
+        }
+      }
+
+      await this.auth.keys.set({
+        'app-state-sync-version': versionUpdates,
+      })
+
+      if (result.messagesUpdate.length > 0) {
+        this.emit('messages.update', result.messagesUpdate)
+      }
+      if (result.chatUpdate) {
+        this.emit('chats.update', [result.chatUpdate])
+      }
+    }
+
+    const resultPromise = this.appStateSyncChain.then(execute, execute)
+    this.appStateSyncChain = resultPromise.then(
+      () => undefined,
+      () => undefined
+    )
+    return resultPromise
+  }
+
+  /**
+   * Marca ou desmarca uma mensagem com estrela (`starAction` em `regular_high`).
+   *
+   * @param jid - JID da conversa.
+   * @param message - Identificação da mensagem (`id`, `fromMe`, `participant`).
+   * @param star - `true` para marcar com estrela, `false` para remover a estrela.
+   */
+  public async starMessage(
+    jid: string,
+    message: StarMessageItem,
+    star: boolean
+  ): Promise<void> {
+    return this.chatModify({ star: { messages: [message], star } }, jid)
   }
 
   /**
@@ -2190,7 +2730,11 @@ export class WhatsAppClient extends EventEmitter {
       // Permite prosseguir em ambientes de teste sem resposta simulada para passive IQ
     }
 
-    this.emit('connection.update', { connection: 'open', isNewLogin: false })
+    if (this.socket.connectionState === 'connecting' && !this.socket.isTransportReady()) {
+      await this.socket.waitForTransportReady()
+    }
+
+    this.emitConnectionOpen({ connection: 'open', isNewLogin: false })
   }
 
   /**
@@ -2336,7 +2880,11 @@ export class WhatsAppClient extends EventEmitter {
       return
     }
 
-    this.emit('connection.update', { connection: 'open', isNewLogin: true })
+    if (this.socket.connectionState === 'connecting' && !this.socket.isTransportReady()) {
+      await this.socket.waitForTransportReady()
+    }
+
+    this.emitConnectionOpen({ connection: 'open', isNewLogin: true })
   }
 
   /**
@@ -2352,7 +2900,16 @@ export class WhatsAppClient extends EventEmitter {
     if (!this.auth) {
       throw new Error('AuthenticationState must be provided before calling connect()')
     }
+    this.isManualDisconnect = false
+    this.clearReconnectTimer()
+    this.clearStableSessionTimer()
     this.hasOpenedSession = false
+
+    if (this.config.autoResolveVersion && !this.config.version) {
+      const resolved = await resolveWaWebVersion()
+      this.socket.setWaVersion(resolved.version)
+    }
+
     await this.socket.connect(this.auth.creds.noiseKey)
   }
 
@@ -2895,6 +3452,244 @@ export class WhatsAppClient extends EventEmitter {
     if (serverCount < minCount) {
       return this.uploadPreKeys(uploadCount, timeoutMs)
     }
+    return null
+  }
+
+  /**
+   * Remove a sessão Signal associada ao `jid` (incluindo mapeamento alternativo PN <-> LID
+   * quando presente em `lidMapping`), forçando renegociação X3DH limpa nas próximas mensagens.
+   */
+  public async purgeSignalSession(jid: string): Promise<void> {
+    if (!jid || typeof jid !== 'string') return
+    const trimmed = jid.trim()
+    if (!trimmed) return
+
+    const signalRepo = this.signalRepository
+    const targets = new Set<string>()
+
+    if (trimmed.includes('@')) {
+      const targetDeviceJid = normalizeDeviceJid(trimmed)
+      targets.add(targetDeviceJid)
+
+      if (signalRepo) {
+        const baseUser = normalizeUserJid(targetDeviceJid)
+        try {
+          if (baseUser.endsWith('@s.whatsapp.net')) {
+            const lid = await signalRepo.lidMapping.getLIDForPN(targetDeviceJid)
+            if (lid) {
+              targets.add(normalizeDeviceJid(lid))
+            }
+          } else if (baseUser.endsWith('@lid')) {
+            const pn = await signalRepo.lidMapping.getPNForLID(targetDeviceJid)
+            if (pn) {
+              targets.add(normalizeDeviceJid(pn))
+            }
+          }
+        } catch {
+          // Ignora falha de lookup no lidMapping ao purgar sessão
+        }
+      }
+    } else {
+      targets.add(trimmed)
+    }
+
+    const targetList = Array.from(targets)
+    if (targetList.length === 0) return
+
+    if (signalRepo) {
+      await signalRepo.deleteSession(targetList)
+      return
+    }
+
+    if (this.auth) {
+      const deletions: Record<string, null> = {}
+      for (const item of targetList) {
+        const addr = item.includes('@') ? jidToSignalAddress(item) : item
+        if (addr) {
+          deletions[addr] = null
+        }
+      }
+      if (Object.keys(deletions).length > 0) {
+        await this.auth.keys.set({ session: deletions })
+      }
+    }
+  }
+
+  /**
+   * Verifica quantas one-time PreKeys válidas existem localmente até `creds.nextPreKeyId`
+   * e aciona `uploadPreKeysToServerIfRequired()` quando estiver abaixo de `minPreKeys`.
+   */
+  public async verifyLocalPreKeyHealth(
+    minPreKeys = 5
+  ): Promise<{ availableCount: number; replenished: boolean }> {
+    const auth = this.auth
+    if (!auth) {
+      return { availableCount: 0, replenished: false }
+    }
+
+    const threshold = Math.max(1, Math.floor(minPreKeys))
+    const nextPreKeyId = Math.max(1, auth.creds.nextPreKeyId || 1)
+    const maxExistingId = nextPreKeyId - 1
+
+    let availableCount = 0
+    if (maxExistingId >= 1) {
+      const scanWindow = Math.max(LOCAL_PREKEY_HEALTH_SCAN_WINDOW, threshold * 4)
+      const startId = Math.max(1, maxExistingId - scanWindow + 1)
+      const idsToCheck: string[] = []
+      for (let id = startId; id <= maxExistingId; id++) {
+        idsToCheck.push(String(id))
+      }
+
+      const stored = await auth.keys.get<KeyPair>('pre-key', idsToCheck)
+      for (const id of idsToCheck) {
+        const pair = stored[id]
+        if (pair && pair.public instanceof Uint8Array && pair.private instanceof Uint8Array) {
+          availableCount++
+        }
+      }
+    }
+
+    let replenished = false
+    if (availableCount < threshold) {
+      try {
+        const uploadResult = await this.uploadPreKeysToServerIfRequired(threshold)
+        replenished = uploadResult !== null
+      } catch {
+        replenished = false
+      }
+    }
+
+    return { availableCount, replenished }
+  }
+
+  /**
+   * Resolve um JID (`@s.whatsapp.net`, `@c.us`, `@lid` ou telefone direto) para os dígitos
+   * do número de telefone (ex.: `'5511999999999'`), consultando `creds.me`, cache em memória,
+   * `signal.lidMapping`, metadados de grupos em cache e opcionalmente fallback via USync.
+   */
+  public async resolveJidToPhone(
+    jid: string,
+    options?: { fetchUSync?: boolean }
+  ): Promise<string | null> {
+    if (!jid || typeof jid !== 'string') return null
+    const trimmed = jid.trim()
+    if (!trimmed) return null
+
+    if (
+      trimmed.endsWith('@g.us') ||
+      trimmed.endsWith('@broadcast') ||
+      trimmed.endsWith('@newsletter')
+    ) {
+      return null
+    }
+
+    if (!trimmed.endsWith('@lid')) {
+      return extractPhoneDigitsFromJid(trimmed)
+    }
+
+    const baseLid = this.normalizeLidUserJid(trimmed)
+    if (!baseLid) return null
+
+    // 1. Verifica creds.me
+    const meLidRaw = this.auth?.creds?.me?.lid
+    const meId = this.auth?.creds?.me?.id
+    if (meLidRaw && meId && this.normalizeLidUserJid(meLidRaw) === baseLid) {
+      const meDigits = extractPhoneDigitsFromJid(meId)
+      if (meDigits) {
+        this.resolvedPhoneCache.set(baseLid, meDigits)
+        return meDigits
+      }
+    }
+
+    // 2. Verifica cache unificado em memória e signal.lidMapping
+    const cachedPhone = this.resolvedPhoneCache.get(baseLid)
+    if (cachedPhone) {
+      return cachedPhone
+    }
+
+    if (this.signal) {
+      try {
+        const mappedPn = await this.signal.lidMapping.getPNForLID(baseLid)
+        if (mappedPn) {
+          const digits = extractPhoneDigitsFromJid(mappedPn)
+          if (digits) {
+            this.resolvedPhoneCache.set(baseLid, digits)
+            return digits
+          }
+        }
+      } catch {
+        // Segue para próximos fallbacks
+      }
+    }
+
+    // 3. Verifica participantes/donos em metadados de grupos em cache
+    const now = Date.now()
+    for (const entry of this.groupMetadataCache.values()) {
+      if (entry.expiresAt <= now) continue
+      const meta = entry.metadata
+      for (const participant of meta.participants) {
+        if (
+          this.normalizeLidUserJid(participant.id) === baseLid &&
+          participant.phoneNumber
+        ) {
+          const digits = extractPhoneDigitsFromJid(participant.phoneNumber)
+          if (digits) {
+            this.resolvedPhoneCache.set(baseLid, digits)
+            return digits
+          }
+        }
+        if (
+          participant.lid &&
+          this.normalizeLidUserJid(participant.lid) === baseLid &&
+          !participant.id.endsWith('@lid')
+        ) {
+          const digits = extractPhoneDigitsFromJid(participant.id)
+          if (digits) {
+            this.resolvedPhoneCache.set(baseLid, digits)
+            return digits
+          }
+        }
+      }
+
+      if (meta.owner && this.normalizeLidUserJid(meta.owner) === baseLid && meta.ownerPn) {
+        const digits = extractPhoneDigitsFromJid(meta.ownerPn)
+        if (digits) {
+          this.resolvedPhoneCache.set(baseLid, digits)
+          return digits
+        }
+      }
+    }
+
+    // 4. Fallback via query USync quando habilitado e transporte pronto
+    if (options?.fetchUSync !== false && this.isTransportReady()) {
+      try {
+        const queryNode = createOnWhatsAppQueryNode([baseLid])
+        const response = await this.socket.query(queryNode)
+        const resolvedPnJid = extractPnFromLidUsyncResponse(response, baseLid)
+        if (resolvedPnJid) {
+          const digits = extractPhoneDigitsFromJid(resolvedPnJid)
+          if (digits) {
+            this.resolvedPhoneCache.set(baseLid, digits)
+            if (this.signal) {
+              try {
+                const stored = await this.signal.storeLIDPNMappings([
+                  { lid: baseLid, pn: resolvedPnJid },
+                ])
+                for (const mapping of stored) {
+                  this.emit('lid-mapping.update', mapping)
+                }
+              } catch {
+                // Não impede retorno do telefone resolvido
+              }
+            }
+            return digits
+          }
+        }
+      } catch {
+        // Retorna null em caso de falha/timeout da consulta USync
+      }
+    }
+
     return null
   }
 
@@ -3451,10 +4246,10 @@ export class WhatsAppClient extends EventEmitter {
    * @example
    * ```ts
    * const result = await client.sendMessage('5511999999999@s.whatsapp.net', {
-   *   text: 'Confira a documentação: https://cdteammods.github.io/CDWa/',
+   *   text: 'Confira a documentação: https://cdwa.cdteambr.com/',
    *   linkPreview: {
    *     title: 'CDWA Docs',
-   *     canonicalUrl: 'https://cdteammods.github.io/CDWa/'
+   *     canonicalUrl: 'https://cdwa.cdteambr.com/'
    *   }
    * })
    * console.log(result.key.id, result.messageTimestamp)
@@ -3474,6 +4269,57 @@ export class WhatsAppClient extends EventEmitter {
     }
 
     return this.internalSendMessage(jid, content, options)
+  }
+
+  /**
+   * Faz o upload criptografado da mídia (quando aplicável) uma única vez na CDN da Meta e retorna
+   * um novo `AnyMessageContent` já preenchido com `uploadedMedia` para reutilização em múltiplos envios.
+   */
+  public async prepareMediaUpload(
+    content: AnyMessageContent,
+    uploadMedia?: MediaUploadFn
+  ): Promise<AnyMessageContent> {
+    const uploader: MediaUploadFn =
+      uploadMedia ??
+      ((encrypted: EncryptedMediaResult, mediaType: MediaType) =>
+        this.waUploadToServer(encrypted, mediaType))
+    return MessageBuilder.prepareMediaUpload(content, uploader)
+  }
+
+  /**
+   * Envia o mesmo conteúdo para múltiplos JIDs realizando o upload da mídia apenas uma vez na CDN da Meta.
+   */
+  public async sendMessageBatch(
+    jids: string[],
+    content: AnyMessageContent,
+    options?: MessageOptions & { delayMs?: number }
+  ): Promise<Array<{ jid: string; result?: SendMessageResult; error?: Error }>> {
+    if (jids.length === 0) {
+      return []
+    }
+
+    const { delayMs, ...messageOptions } = options ?? {}
+    const preparedContent = await this.prepareMediaUpload(content, messageOptions.uploadMedia)
+    const results: Array<{ jid: string; result?: SendMessageResult; error?: Error }> = []
+
+    for (let i = 0; i < jids.length; i++) {
+      const jid = jids[i]!
+      if (i > 0 && delayMs !== undefined && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+      }
+
+      try {
+        const result = await this.sendMessage(jid, preparedContent, messageOptions)
+        results.push({ jid, result })
+      } catch (err) {
+        results.push({
+          jid,
+          error: err instanceof Error ? err : new Error(String(err)),
+        })
+      }
+    }
+
+    return results
   }
 
   /**
@@ -3505,6 +4351,75 @@ export class WhatsAppClient extends EventEmitter {
     options: MessageOptions = {}
   ): Promise<SendMessageResult> {
     return this.sendMessage(jid, { audioSticker: payload }, options)
+  }
+
+  /**
+   * Apaga uma mensagem para todos os participantes do chat (`ProtocolMessage` com `type: ProtocolMessageType.REVOKE`).
+   *
+   * @param jid - JID do chat de destino (1:1 `@s.whatsapp.net`, `@lid` ou grupo `@g.us`).
+   * @param key - Chave da mensagem a ser apagada (`id`, `remoteJid`, `fromMe`, `participant`).
+   * @param options - Opções adicionais de envio (`timestamp`, `remoteBundle`, etc.).
+   * @returns Objeto `SendMessageResult` da mensagem de protocolo enviada.
+   * @example
+   * ```ts
+   * await sock.deleteMessage('5511999999999@s.whatsapp.net', {
+   *   remoteJid: '5511999999999@s.whatsapp.net',
+   *   id: '3EB0...',
+   *   fromMe: true,
+   * })
+   * ```
+   */
+  public async deleteMessage(
+    jid: string,
+    key: MessageKeyInput,
+    options?: MessageOptions
+  ): Promise<SendMessageResult> {
+    return this.sendMessage(
+      jid,
+      {
+        delete: {
+          ...key,
+          remoteJid: key.remoteJid ?? jid,
+        },
+      },
+      options
+    )
+  }
+
+  /**
+   * Edita o texto de uma mensagem enviada anteriormente (`ProtocolMessage` com `type: ProtocolMessageType.MESSAGE_EDIT`).
+   *
+   * @param jid - JID do chat de destino (1:1 `@s.whatsapp.net`, `@lid` ou grupo `@g.us`).
+   * @param key - Chave da mensagem original a ser editada (`id`, `remoteJid`, `fromMe`, `participant`).
+   * @param newText - Novo texto da mensagem.
+   * @param options - Opções adicionais de envio (`autoLinkPreview`, `timestamp`, `remoteBundle`, etc.).
+   * @returns Objeto `SendMessageResult` da mensagem de protocolo enviada.
+   * @example
+   * ```ts
+   * await sock.editMessage(
+   *   '5511999999999@s.whatsapp.net',
+   *   { remoteJid: '5511999999999@s.whatsapp.net', id: '3EB0...', fromMe: true },
+   *   'Texto corrigido'
+   * )
+   * ```
+   */
+  public async editMessage(
+    jid: string,
+    key: MessageKeyInput,
+    newText: string,
+    options?: MessageOptions
+  ): Promise<SendMessageResult> {
+    return this.sendMessage(
+      jid,
+      {
+        edit: {
+          ...key,
+          remoteJid: key.remoteJid ?? jid,
+        },
+        text: newText,
+      },
+      options
+    )
   }
 
   /**
@@ -3556,6 +4471,7 @@ export class WhatsAppClient extends EventEmitter {
       normalizedContent,
       {
         ...options,
+        autoLinkPreview: options.autoLinkPreview ?? this.config.autoLinkPreview,
         uploadMedia,
       }
     )
@@ -3823,6 +4739,10 @@ export class WhatsAppClient extends EventEmitter {
     const jid = this.auth?.creds.me?.id
     const timeoutMs = options.timeoutMs ?? 3000
 
+    this.isManualDisconnect = true
+    this.clearReconnectTimers()
+    this.clearHistorySyncTimer()
+    this.reconnectAttempts = 0
     this.isLoggingOut = true
     try {
       if (jid) {
@@ -3873,6 +4793,9 @@ export class WhatsAppClient extends EventEmitter {
       this.isLoggingOut = false
       this.processedMessageIds.clear()
       this.msgRetryCounterMap.clear()
+      this.sessionPurgeCooldownMap.clear()
+      this.preKeyHealthCooldownUntil = 0
+      this.resolvedPhoneCache.clear()
       this.userDevicesCache.clear()
       this.groupMetadataCache.clear()
       this.knownSenderKeyMemoryGroups.clear()
@@ -3938,6 +4861,10 @@ export class WhatsAppClient extends EventEmitter {
    * ```
    */
   disconnect(error?: DisconnectError | Error): void {
+    this.isManualDisconnect = true
+    this.clearReconnectTimers()
+    this.clearHistorySyncTimer()
+    this.reconnectAttempts = 0
     this.clearQrTimer()
     this.socket.disconnect(error)
   }
@@ -3987,6 +4914,7 @@ export {
   type GroupParticipantsAction,
   type GroupParticipantsUpdateEvent,
   type GroupUpdate,
+  type MessagingHistoryCompleteEvent,
   type MessagingHistorySetEvent,
   type RetryReceiptKeysBundle,
 } from './events.js'
