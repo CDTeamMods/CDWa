@@ -4473,14 +4473,16 @@ export class WhatsAppClient extends EventEmitter {
       ((encrypted: EncryptedMediaResult, mediaType: MediaType) =>
         this.waUploadToServer(encrypted, mediaType))
 
-    const { protoMessage, stanzaType, mediaTypeAttr } = await MessageBuilder.buildProtoMessage(
-      normalizedContent,
-      {
-        ...options,
-        autoLinkPreview: options.autoLinkPreview ?? this.config.autoLinkPreview,
-        uploadMedia,
-      }
-    )
+    const { protoMessage, stanzaType, mediaTypeAttr, editAttr } =
+      await MessageBuilder.buildProtoMessage(
+        normalizedContent,
+        {
+          ...options,
+          autoLinkPreview: options.autoLinkPreview ?? this.config.autoLinkPreview,
+          uploadMedia,
+        },
+        jid
+      )
 
     // 3. Serializa Protobuf + aplica padding WhatsApp + fan-out Multi-Device Signal E2EE
     const protoBytes = encodeWAMessage(protoMessage)
@@ -4704,6 +4706,7 @@ export class WhatsAppClient extends EventEmitter {
         to: jid,
         type: stanzaType,
         t: String(messageTimestamp),
+        ...(editAttr ? { edit: editAttr } : {}),
       },
       messageChildren
     )

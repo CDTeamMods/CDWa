@@ -23,6 +23,7 @@ export interface BuiltProtoMessage {
   protoMessage: WAMessageContent
   stanzaType: 'text' | 'media' | 'reaction'
   mediaTypeAttr?: string
+  editAttr?: '1' | '7' | '8'
 }
 
 function normalizeThumbnail(
@@ -279,7 +280,8 @@ export class MessageBuilder {
    */
   static async buildProtoMessage(
     content: AnyMessageContent,
-    options: MessageOptions = {}
+    options: MessageOptions = {},
+    jid?: string
   ): Promise<BuiltProtoMessage> {
     const uploadIfAvailable = async (
       encrypted: ReturnType<typeof MediaCrypto.encryptMedia>,
@@ -340,8 +342,12 @@ export class MessageBuilder {
     // 0. Mensagens de protocolo: Apagar para todos (REVOKE) e Editar mensagem (MESSAGE_EDIT)
     // Devem ser avaliadas antes de `'text' in content`, pois `EditMessageContent` também possui `text`.
     if ('delete' in content) {
+      const targetJid = jid ?? content.delete.remoteJid ?? ''
+      const editAttr =
+        targetJid.endsWith('@g.us') && content.delete.fromMe === false ? '8' : '7'
       return {
         stanzaType: 'text',
+        editAttr,
         protoMessage: {
           protocolMessage: {
             key: buildProtocolKey(content.delete),
@@ -356,6 +362,7 @@ export class MessageBuilder {
       const editedMessage = buildTextProtoContent(content.text, content.mentions, lp, options)
       return {
         stanzaType: 'text',
+        editAttr: '1',
         protoMessage: {
           protocolMessage: {
             key: buildProtocolKey(content.edit),
