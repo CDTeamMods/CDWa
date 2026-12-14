@@ -573,12 +573,61 @@ export function buildHistorySyncEvent(
   }
 
   for (const conv of history.conversations) {
+    const convIsNonUser = isNonUserJid(conv.id)
+    const convIsLid = conv.id.endsWith('@lid')
+
     if (conv.lidJid && conv.pnJid) {
       registerMapping(conv.lidJid, conv.pnJid)
-    } else if (conv.id.endsWith('@lid') && conv.pnJid) {
+    } else if (convIsLid && conv.pnJid) {
       registerMapping(conv.id, conv.pnJid)
-    } else if (!conv.id.endsWith('@lid') && !isNonUserJid(conv.id) && conv.lidJid) {
+    } else if (!convIsLid && !convIsNonUser && conv.lidJid) {
       registerMapping(conv.lidJid, conv.id)
+    }
+  }
+
+  const registerInferredMapping = (rawLid?: string, rawPn?: string): void => {
+    const lid = normalizeLidJid(rawLid)
+    const pn = normalizePnJid(rawPn)
+    if (!lid || !pn) return
+    if (lidToPn.has(lid) || pnToLid.has(pn)) return
+    registerMapping(lid, pn)
+  }
+
+  for (const conv of history.conversations) {
+    const convIsNonUser = isNonUserJid(conv.id)
+    const convIsLid = conv.id.endsWith('@lid')
+    const convLidKey = convIsLid ? normalizeLidJid(conv.id) : undefined
+    const convPnKey = !convIsNonUser && !convIsLid ? normalizePnJid(conv.id) : undefined
+
+    for (const msg of conv.messages) {
+      const rjid = msg.key.remoteJid || conv.id
+      const rjidAlt = msg.key.remoteJidAlt
+      if (rjid && !isNonUserJid(rjid)) {
+        if (rjidAlt) {
+          if (rjid.endsWith('@lid') && !rjidAlt.endsWith('@lid')) {
+            registerInferredMapping(rjid, rjidAlt)
+          } else if (!rjid.endsWith('@lid') && rjidAlt.endsWith('@lid')) {
+            registerInferredMapping(rjidAlt, rjid)
+          }
+        }
+        if (!convIsNonUser) {
+          if (convPnKey && rjid.endsWith('@lid')) {
+            registerInferredMapping(rjid, convPnKey)
+          } else if (convLidKey && !rjid.endsWith('@lid')) {
+            registerInferredMapping(convLidKey, rjid)
+          }
+        }
+      }
+
+      const part = msg.key.participant
+      const partAlt = msg.key.participantAlt
+      if (part && partAlt && !isNonUserJid(part)) {
+        if (part.endsWith('@lid') && !partAlt.endsWith('@lid')) {
+          registerInferredMapping(part, partAlt)
+        } else if (!part.endsWith('@lid') && partAlt.endsWith('@lid')) {
+          registerInferredMapping(partAlt, part)
+        }
+      }
     }
   }
 
@@ -603,8 +652,9 @@ export function buildHistorySyncEvent(
     const chatPnJid = convIsLid
       ? (explicitPnJid ?? (convLidKey ? lidToPn.get(convLidKey) : undefined))
       : explicitPnJid
-    const chatLidJid =
-      !convIsNonUser && !convIsLid
+    const chatLidJid = convIsLid
+      ? (explicitLidJid ?? convLidKey)
+      : !convIsNonUser
         ? (explicitLidJid ?? (convPnKey ? pnToLid.get(convPnKey) : undefined))
         : explicitLidJid
 
@@ -640,14 +690,22 @@ export function buildHistorySyncEvent(
         if (!participantAlt) {
           if (participant.endsWith('@lid')) {
             const partLidKey = normalizeLidJid(participant)
-            const resolvedPn = partLidKey ? lidToPn.get(partLidKey) : undefined
+            const resolvedPn =
+              (partLidKey ? lidToPn.get(partLidKey) : undefined) ??
+              (!convIsNonUser && partLidKey && partLidKey === convLidForMessages
+                ? convPnForMessages
+                : undefined)
             if (resolvedPn) {
               participantAlt = resolvedPn
               registerMapping(participant, resolvedPn)
             }
           } else {
             const partPnKey = normalizePnJid(participant)
-            const resolvedLid = partPnKey ? pnToLid.get(partPnKey) : undefined
+            const resolvedLid =
+              (partPnKey ? pnToLid.get(partPnKey) : undefined) ??
+              (!convIsNonUser && partPnKey && partPnKey === convPnForMessages
+                ? convLidForMessages
+                : undefined)
             if (resolvedLid) {
               participantAlt = resolvedLid
               registerMapping(resolvedLid, participant)

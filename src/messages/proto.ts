@@ -2921,6 +2921,11 @@ export function decodeHistorySync(rawBytes: Uint8Array): WAHistorySync {
         conv.name = displayName
       }
       if (conv.id) {
+        for (const msg of conv.messages) {
+          if (!msg.key.remoteJid) {
+            msg.key.remoteJid = conv.id
+          }
+        }
         out.conversations.push(conv)
       }
     } else if (field === 6 && wire === 0) {
@@ -2960,7 +2965,128 @@ export function decodeHistorySync(rawBytes: Uint8Array): WAHistorySync {
     }
   }
 
+  enrichDecodedHistorySyncConversations(out)
   return out
+}
+
+function isNonUserHistoryJid(jid: string): boolean {
+  return jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+}
+
+function normalizeHistoryLidJid(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || isNonUserHistoryJid(trimmed)) return undefined
+  if (trimmed.includes('@')) {
+    const [userPart = '', server = ''] = trimmed.split('@')
+    if (server !== 'lid') return undefined
+    const [user = ''] = userPart.split(':')
+    return user ? `${user}@lid` : undefined
+  }
+  const [user = ''] = trimmed.split(':')
+  return user ? `${user}@lid` : undefined
+}
+
+function normalizeHistoryPnJid(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || isNonUserHistoryJid(trimmed) || trimmed.endsWith('@lid')) return undefined
+  if (!trimmed.includes('@')) {
+    const digits = trimmed.replace(/\D/g, '')
+    return digits ? `${digits}@s.whatsapp.net` : undefined
+  }
+  const [userPart = '', rawServer = ''] = trimmed.split('@')
+  const server = rawServer === 'c.us' ? 's.whatsapp.net' : rawServer
+  if (server !== 's.whatsapp.net') return undefined
+  const [user = ''] = userPart.split(':')
+  return user ? `${user}@s.whatsapp.net` : undefined
+}
+
+function enrichDecodedHistorySyncConversations(out: WAHistorySync): void {
+  const lidToPn = new Map<string, string>()
+  const pnToLid = new Map<string, string>()
+
+  const registerPair = (rawLid?: string, rawPn?: string): void => {
+    const lid = normalizeHistoryLidJid(rawLid)
+    const pn = normalizeHistoryPnJid(rawPn)
+    if (!lid || !pn) return
+    if (!lidToPn.has(lid)) lidToPn.set(lid, pn)
+    if (!pnToLid.has(pn)) pnToLid.set(pn, lid)
+  }
+
+  for (const mapping of out.phoneNumberToLidMappings) {
+    registerPair(mapping.lidJid, mapping.pnJid)
+  }
+
+  for (const conv of out.conversations) {
+    const convIsNonUser = isNonUserHistoryJid(conv.id)
+    const convIsLid = conv.id.endsWith('@lid')
+    if (conv.lidJid && conv.pnJid) {
+      registerPair(conv.lidJid, conv.pnJid)
+    } else if (convIsLid && conv.pnJid) {
+      registerPair(conv.id, conv.pnJid)
+    } else if (!convIsLid && !convIsNonUser && conv.lidJid) {
+      registerPair(conv.lidJid, conv.id)
+    }
+  }
+
+  for (const conv of out.conversations) {
+    const convIsNonUser = isNonUserHistoryJid(conv.id)
+    const convIsLid = conv.id.endsWith('@lid')
+    for (const msg of conv.messages) {
+      const rjid = msg.key.remoteJid || conv.id
+      const rjidAlt = msg.key.remoteJidAlt
+      if (rjid && !isNonUserHistoryJid(rjid)) {
+        if (rjidAlt) {
+          if (rjid.endsWith('@lid') && !rjidAlt.endsWith('@lid')) {
+            registerPair(rjid, rjidAlt)
+          } else if (!rjid.endsWith('@lid') && rjidAlt.endsWith('@lid')) {
+            registerPair(rjidAlt, rjid)
+          }
+        }
+        if (!convIsNonUser) {
+          if (!convIsLid && rjid.endsWith('@lid')) {
+            registerPair(rjid, conv.id)
+          } else if (convIsLid && !rjid.endsWith('@lid')) {
+            registerPair(conv.id, rjid)
+          }
+        }
+      }
+      const part = msg.key.participant
+      const partAlt = msg.key.participantAlt
+      if (part && partAlt && !isNonUserHistoryJid(part)) {
+        if (part.endsWith('@lid') && !partAlt.endsWith('@lid')) {
+          registerPair(part, partAlt)
+        } else if (!part.endsWith('@lid') && partAlt.endsWith('@lid')) {
+          registerPair(partAlt, part)
+        }
+      }
+    }
+  }
+
+  for (const conv of out.conversations) {
+    if (isNonUserHistoryJid(conv.id)) continue
+    if (conv.id.endsWith('@lid')) {
+      const lidKey = normalizeHistoryLidJid(conv.id)
+      if (!conv.lidJid) {
+        conv.lidJid = lidKey ?? conv.id
+      }
+      if (!conv.pnJid && lidKey) {
+        const mappedPn = lidToPn.get(lidKey)
+        if (mappedPn) {
+          conv.pnJid = mappedPn
+        }
+      }
+    } else {
+      const pnKey = normalizeHistoryPnJid(conv.id)
+      if (!conv.lidJid && pnKey) {
+        const mappedLid = pnToLid.get(pnKey)
+        if (mappedLid) {
+          conv.lidJid = mappedLid
+        }
+      }
+    }
+  }
 }
 
 /**

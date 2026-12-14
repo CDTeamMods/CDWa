@@ -46,6 +46,7 @@ import {
   type MessageOptions,
   type MessagesUpsertEvent,
   type SendMessageResult,
+  type WAHistorySync,
   type WAHistorySyncNotification,
   type WAMessageContent,
   type WAMessageKey,
@@ -190,6 +191,8 @@ const PREKEY_HEALTH_COOLDOWN_MS = 30_000
 const LOCAL_PREKEY_HEALTH_SCAN_WINDOW = 200
 const USER_DEVICES_CACHE_TTL_MS = 5 * 60 * 1000
 const GROUP_METADATA_CACHE_TTL_MS = 5 * 60 * 1000
+const HISTORY_SYNC_LID_USYNC_TTL_MS = 5 * 60 * 1000
+const HISTORY_SYNC_LID_USYNC_BATCH_SIZE = 50
 const TERMINAL_DISCONNECT_CODES = new Set<number>([
   DisconnectReason.loggedOut,
   DisconnectReason.forbidden,
@@ -496,6 +499,7 @@ export class WhatsAppClient extends EventEmitter {
   private sessionPurgeCooldownMap: Map<string, number> = new Map()
   private preKeyHealthCooldownUntil = 0
   private resolvedPhoneCache: Map<string, string> = new Map()
+  private historySyncLidLookupCache: Map<string, number> = new Map()
   private userDevicesCache: Map<string, { devices: string[]; expiresAt: number }> = new Map()
   private groupMetadataCache: Map<string, { metadata: GroupMetadata; expiresAt: number }> = new Map()
   private knownSenderKeyMemoryGroups: Set<string> = new Set()
@@ -576,6 +580,7 @@ export class WhatsAppClient extends EventEmitter {
     this.sessionPurgeCooldownMap.clear()
     this.preKeyHealthCooldownUntil = 0
     this.resolvedPhoneCache.clear()
+    this.historySyncLidLookupCache.clear()
     this.userDevicesCache.clear()
     this.groupMetadataCache.clear()
     this.knownSenderKeyMemoryGroups.clear()
@@ -2018,57 +2023,7 @@ export class WhatsAppClient extends EventEmitter {
         }
 
         const decodedHistory = decodeHistorySync(rawHistoryBytes)
-
-        let knownLidMappings: LIDPNPair[] | undefined
-        if (this.signal) {
-          try {
-            const lidsToLookup = new Set<string>()
-            const pnsToLookup = new Set<string>()
-            const isNonUser = (jid: string) =>
-              jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
-
-            for (const conv of decodedHistory.conversations) {
-              if (conv.id.endsWith('@lid')) {
-                lidsToLookup.add(conv.id)
-              } else if (conv.id && !isNonUser(conv.id)) {
-                pnsToLookup.add(conv.id)
-              }
-              for (const msg of conv.messages) {
-                const rjid = msg.key.remoteJid
-                if (rjid) {
-                  if (rjid.endsWith('@lid')) {
-                    lidsToLookup.add(rjid)
-                  } else if (!isNonUser(rjid)) {
-                    pnsToLookup.add(rjid)
-                  }
-                }
-                const participant = msg.key.participant
-                if (participant && !isNonUser(participant)) {
-                  if (participant.endsWith('@lid')) {
-                    lidsToLookup.add(participant)
-                  } else {
-                    pnsToLookup.add(participant)
-                  }
-                }
-              }
-            }
-
-            const resolved: LIDPNPair[] = []
-            for (const lid of lidsToLookup) {
-              const pn = await this.signal.lidMapping.getPNForLID(lid)
-              if (pn) resolved.push({ lid, pn })
-            }
-            for (const pn of pnsToLookup) {
-              const lid = await this.signal.lidMapping.getLIDForPN(pn)
-              if (lid) resolved.push({ lid, pn })
-            }
-            if (resolved.length > 0) {
-              knownLidMappings = resolved
-            }
-          } catch {
-            // Não bloqueia a emissão do histórico caso a consulta ao store de LID falhe
-          }
-        }
+        const knownLidMappings = await this.resolveHistorySyncLidMappings(decodedHistory)
 
         const { event, lidMappings } = buildHistorySyncEvent(
           decodedHistory,
@@ -2077,14 +2032,26 @@ export class WhatsAppClient extends EventEmitter {
           { syncFullHistory: this.config.syncFullHistory === true }
         )
 
-        if (this.signal && lidMappings.length > 0) {
-          try {
-            const stored = await this.signal.storeLIDPNMappings(lidMappings)
-            for (const mapping of stored) {
+        if (lidMappings.length > 0) {
+          if (this.signal) {
+            try {
+              const stored = await this.signal.storeLIDPNMappings(lidMappings)
+              for (const mapping of stored) {
+                this.emit('lid-mapping.update', mapping)
+              }
+            } catch {
+              // Não bloqueia a emissão do histórico caso o store de LID falhe
+            }
+          } else {
+            for (const mapping of lidMappings) {
+              const baseLid = this.normalizeLidUserJid(mapping.lid)
+              const digits = extractPhoneDigitsFromJid(mapping.pn)
+              if (baseLid && digits && this.resolvedPhoneCache.get(baseLid) === digits) {
+                continue
+              }
+              this.updateResolvedPhoneCacheFromPair(mapping)
               this.emit('lid-mapping.update', mapping)
             }
-          } catch {
-            // Não bloqueia a emissão do histórico caso o store de LID falhe
           }
         }
 
@@ -2123,6 +2090,201 @@ export class WhatsAppClient extends EventEmitter {
       () => undefined
     )
     return resultPromise
+  }
+
+  /**
+   * Resolve mapeamentos `LID <-> PN` conhecidos localmente (`creds.me`, `resolvedPhoneCache`,
+   * `signal.lidMapping`) e consulta via USync eventuais `@lid`s pendentes que não vieram com
+   * `pnJid` nem em `phoneNumberToLidMappings`, com cache/deduplicação e timeout seguro.
+   *
+   * @internal
+   */
+  private async resolveHistorySyncLidMappings(
+    decodedHistory: WAHistorySync
+  ): Promise<LIDPNPair[] | undefined> {
+    const isNonUser = (jid: string): boolean =>
+      jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+
+    const lidsToLookup = new Set<string>()
+    const pnsToLookup = new Set<string>()
+    const chunkMappedLids = new Set<string>()
+
+    const markChunkMappedLid = (rawLid?: string, rawPn?: string): void => {
+      if (!rawLid || !rawPn) return
+      const baseLid = this.normalizeLidUserJid(rawLid)
+      if (!baseLid) return
+      if (extractPhoneDigitsFromJid(rawPn)) {
+        chunkMappedLids.add(baseLid)
+      }
+    }
+
+    for (const mapping of decodedHistory.phoneNumberToLidMappings) {
+      markChunkMappedLid(mapping.lidJid, mapping.pnJid)
+    }
+
+    const addJid = (jid?: string): void => {
+      if (!jid || isNonUser(jid)) return
+      if (jid.endsWith('@lid')) {
+        const baseLid = this.normalizeLidUserJid(jid)
+        if (baseLid) lidsToLookup.add(baseLid)
+      } else if (extractPhoneDigitsFromJid(jid)) {
+        pnsToLookup.add(normalizeUserJid(jid))
+      }
+    }
+
+    for (const conv of decodedHistory.conversations) {
+      addJid(conv.id)
+      const convIsLid = conv.id.endsWith('@lid')
+      const convIsNonUser = isNonUser(conv.id)
+      if (conv.lidJid && conv.pnJid) {
+        markChunkMappedLid(conv.lidJid, conv.pnJid)
+      } else if (convIsLid && conv.pnJid) {
+        markChunkMappedLid(conv.id, conv.pnJid)
+      } else if (!convIsLid && !convIsNonUser && conv.lidJid) {
+        markChunkMappedLid(conv.lidJid, conv.id)
+      }
+
+      for (const msg of conv.messages) {
+        const rjid = msg.key.remoteJid || conv.id
+        addJid(rjid)
+        if (rjid && !isNonUser(rjid)) {
+          if (msg.key.remoteJidAlt) {
+            if (rjid.endsWith('@lid') && !msg.key.remoteJidAlt.endsWith('@lid')) {
+              markChunkMappedLid(rjid, msg.key.remoteJidAlt)
+            } else if (!rjid.endsWith('@lid') && msg.key.remoteJidAlt.endsWith('@lid')) {
+              markChunkMappedLid(msg.key.remoteJidAlt, rjid)
+            }
+          }
+          if (!convIsNonUser) {
+            if (!convIsLid && rjid.endsWith('@lid')) {
+              markChunkMappedLid(rjid, conv.id)
+            } else if (convIsLid && !rjid.endsWith('@lid')) {
+              markChunkMappedLid(conv.id, rjid)
+            }
+          }
+        }
+
+        const participant = msg.key.participant
+        addJid(participant)
+        if (participant && msg.key.participantAlt && !isNonUser(participant)) {
+          if (participant.endsWith('@lid') && !msg.key.participantAlt.endsWith('@lid')) {
+            markChunkMappedLid(participant, msg.key.participantAlt)
+          } else if (!participant.endsWith('@lid') && msg.key.participantAlt.endsWith('@lid')) {
+            markChunkMappedLid(msg.key.participantAlt, participant)
+          }
+        }
+      }
+    }
+
+    const resolved: LIDPNPair[] = []
+    const resolvedLidSet = new Set<string>()
+
+    const recordResolved = (lid: string, pn: string): void => {
+      const baseLid = this.normalizeLidUserJid(lid)
+      if (!baseLid) return
+      resolvedLidSet.add(baseLid)
+      resolved.push({ lid: baseLid, pn: normalizeUserJid(pn) })
+    }
+
+    const meLidRaw = this.auth?.creds?.me?.lid
+    const meId = this.auth?.creds?.me?.id
+    const meBaseLid = meLidRaw ? this.normalizeLidUserJid(meLidRaw) : null
+    const mePnDigits = meId ? extractPhoneDigitsFromJid(meId) : null
+
+    for (const lid of lidsToLookup) {
+      if (meBaseLid && mePnDigits && lid === meBaseLid) {
+        recordResolved(lid, `${mePnDigits}@s.whatsapp.net`)
+        continue
+      }
+      const cachedDigits = this.resolvedPhoneCache.get(lid)
+      if (cachedDigits) {
+        recordResolved(lid, `${cachedDigits}@s.whatsapp.net`)
+        continue
+      }
+      if (this.signal) {
+        try {
+          const pn = await this.signal.lidMapping.getPNForLID(lid)
+          if (pn) {
+            recordResolved(lid, pn)
+          }
+        } catch {
+          // Segue para próximos fallbacks
+        }
+      }
+    }
+
+    if (this.signal) {
+      for (const pn of pnsToLookup) {
+        try {
+          const lid = await this.signal.lidMapping.getLIDForPN(pn)
+          if (lid) {
+            recordResolved(lid, pn)
+          }
+        } catch {
+          // Segue sem bloquear o sync
+        }
+      }
+    }
+
+    const now = Date.now()
+    const unresolvedLids: string[] = []
+    for (const lid of lidsToLookup) {
+      if (chunkMappedLids.has(lid) || resolvedLidSet.has(lid)) {
+        continue
+      }
+      const cachedUntil = this.historySyncLidLookupCache.get(lid)
+      if (cachedUntil !== undefined && cachedUntil > now) {
+        continue
+      }
+      unresolvedLids.push(lid)
+    }
+
+    if (unresolvedLids.length > 0 && this.isTransportReady()) {
+      const usyncTimeoutMs = Math.min(this.config.defaultQueryTimeoutMs ?? 15000, 10000)
+      const expiresAt = now + HISTORY_SYNC_LID_USYNC_TTL_MS
+      for (const lid of unresolvedLids) {
+        this.historySyncLidLookupCache.set(lid, expiresAt)
+      }
+
+      const usyncPairs: LIDPNPair[] = []
+      for (let i = 0; i < unresolvedLids.length; i += HISTORY_SYNC_LID_USYNC_BATCH_SIZE) {
+        const batch = unresolvedLids.slice(i, i + HISTORY_SYNC_LID_USYNC_BATCH_SIZE)
+        try {
+          const queryNode = createOnWhatsAppQueryNode(batch)
+          const response = await this.socket.query(queryNode, usyncTimeoutMs)
+          for (const baseLid of batch) {
+            const resolvedPnJid = extractPnFromLidUsyncResponse(response, baseLid)
+            if (resolvedPnJid && extractPhoneDigitsFromJid(resolvedPnJid)) {
+              const normalizedPn = normalizeUserJid(resolvedPnJid)
+              recordResolved(baseLid, normalizedPn)
+              usyncPairs.push({ lid: baseLid, pn: normalizedPn })
+            }
+          }
+        } catch {
+          // Falha ou timeout na consulta USync nunca deve interromper o HistorySync
+        }
+      }
+
+      if (usyncPairs.length > 0) {
+        if (this.signal) {
+          try {
+            const stored = await this.signal.storeLIDPNMappings(usyncPairs)
+            for (const mapping of stored) {
+              this.emit('lid-mapping.update', mapping)
+            }
+          } catch {
+            // Não impede o enriquecimento do evento em memória
+          }
+        } else {
+          for (const mapping of usyncPairs) {
+            this.updateResolvedPhoneCacheFromPair(mapping)
+            this.emit('lid-mapping.update', mapping)
+          }
+        }
+      }
+    }
+
+    return resolved.length > 0 ? resolved : undefined
   }
 
   /**
@@ -4805,6 +4967,7 @@ export class WhatsAppClient extends EventEmitter {
       this.sessionPurgeCooldownMap.clear()
       this.preKeyHealthCooldownUntil = 0
       this.resolvedPhoneCache.clear()
+      this.historySyncLidLookupCache.clear()
       this.userDevicesCache.clear()
       this.groupMetadataCache.clear()
       this.knownSenderKeyMemoryGroups.clear()
