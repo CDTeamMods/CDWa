@@ -85,7 +85,7 @@
     "url": "https://github.com/CDTeamMods/CDWa/issues"
   },
   "dependencies": {
-    "@noble/ciphers": "^1.1.0",
+    "@noble/ciphers": "^2.5.0",
     "@noble/curves": "^1.7.0",
     "@noble/hashes": "^1.6.0",
     "protobufjs": "^7.4.0",
