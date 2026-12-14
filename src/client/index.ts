@@ -504,6 +504,8 @@ export class WhatsAppClient extends EventEmitter {
   private groupMetadataCache: Map<string, { metadata: GroupMetadata; expiresAt: number }> = new Map()
   private knownSenderKeyMemoryGroups: Set<string> = new Set()
   private qrTimer: NodeJS.Timeout | null = null
+  private passiveIqRetryTimer: NodeJS.Timeout | null = null
+  private isPassiveActive = false
 
   /**
    * Alias de acesso ao estado de autenticação (compatível com `sock.authState` do Baileys).
@@ -648,6 +650,8 @@ export class WhatsAppClient extends EventEmitter {
         this.clearQrTimer()
         this.clearStableSessionTimer()
         this.clearHistorySyncTimer()
+        this.clearPassiveIqRetryTimer()
+        this.isPassiveActive = false
         this.hasOpenedSession = false
         if (this.isLoggingOut) {
           return
@@ -771,6 +775,32 @@ export class WhatsAppClient extends EventEmitter {
     this.stableSessionTimer.unref?.()
   }
 
+  private clearPassiveIqRetryTimer(): void {
+    if (this.passiveIqRetryTimer) {
+      clearTimeout(this.passiveIqRetryTimer)
+      this.passiveIqRetryTimer = null
+    }
+  }
+
+  private sendAvailablePresenceOnConnect(): void {
+    if (this.config.markOnlineOnConnect === false) {
+      return
+    }
+    try {
+      const presenceNode = BinaryProtocol.createNode('presence', { type: 'available' })
+      const result = this.socket.sendNode(presenceNode)
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        void (result as Promise<void>).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err)
+          this.emit('debug', `[presence] Failed to send available presence on connect: ${msg}`)
+        })
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      this.emit('debug', `[presence] Failed to send available presence on connect: ${msg}`)
+    }
+  }
+
   /**
    * Emite `{ connection: 'open', ... }` após garantir que o transporte esteja pronto quando em conexão ativa
    * e inicia o timer de sessão estável.
@@ -778,6 +808,7 @@ export class WhatsAppClient extends EventEmitter {
    * @internal
    */
   private emitConnectionOpen(update: ConnectionUpdate): void {
+    this.sendAvailablePresenceOnConnect()
     this.emit('connection.update', update)
     this.startStableSessionTimer()
     if (this.auth?.creds.registered) {
@@ -2892,10 +2923,9 @@ export class WhatsAppClient extends EventEmitter {
       }
     }
 
-    try {
-      await this.sendPassiveIq('active', initTimeoutMs)
-    } catch {
-      // Permite prosseguir em ambientes de teste sem resposta simulada para passive IQ
+    await this.sendPassiveActiveWithRetry(initTimeoutMs)
+    if (!this.hasOpenedSession || this.isManualDisconnect || this.isLoggingOut) {
+      return
     }
 
     if (this.socket.connectionState === 'connecting' && !this.socket.isTransportReady()) {
@@ -2903,6 +2933,151 @@ export class WhatsAppClient extends EventEmitter {
     }
 
     this.emitConnectionOpen({ connection: 'open', isNewLogin: false })
+  }
+
+  private async sendPassiveActiveWithRetry(
+    initTimeoutMs: number,
+    maxAttempts = 3,
+    baseBackoffMs = 200
+  ): Promise<boolean> {
+    let socketClosed = false
+    const onClose = (update: ConnectionUpdate) => {
+      if (update.connection === 'close') {
+        socketClosed = true
+      }
+    }
+    this.socket.on('connection.update', onClose)
+
+    const isAborted = () =>
+      socketClosed || this.isManualDisconnect || this.isLoggingOut || !this.hasOpenedSession
+
+    let lastError: Error | null = null
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (isAborted()) {
+          return false
+        }
+
+        try {
+          await this.sendPassiveIq('active', initTimeoutMs)
+          this.isPassiveActive = true
+          if (attempt > 1) {
+            this.emit(
+              'debug',
+              `[passive] sendPassiveIq('active') succeeded on attempt ${attempt}/${maxAttempts}`
+            )
+          }
+          return true
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err))
+          this.emit(
+            'debug',
+            `[passive] sendPassiveIq('active') attempt ${attempt}/${maxAttempts} failed: ${lastError.message}`
+          )
+
+          if (attempt < maxAttempts && !isAborted()) {
+            const delayMs = baseBackoffMs * attempt
+            await new Promise<void>((resolve) => {
+              const onCloseDuringWait = (update: ConnectionUpdate) => {
+                if (update.connection === 'close') {
+                  clearTimeout(timer)
+                  this.socket.off('connection.update', onCloseDuringWait)
+                  resolve()
+                }
+              }
+              const timer = setTimeout(() => {
+                this.socket.off('connection.update', onCloseDuringWait)
+                resolve()
+              }, delayMs)
+              timer.unref?.()
+              this.socket.on('connection.update', onCloseDuringWait)
+            })
+          }
+        }
+      }
+
+      if (!isAborted() && lastError) {
+        this.emit(
+          'debug',
+          `[passive] All ${maxAttempts} initial sendPassiveIq('active') attempts failed: ${lastError.message}`
+        )
+        if (this.listenerCount('error') > 0) {
+          this.emit('error', lastError)
+        }
+
+        if (this.socket.connectionState !== 'close' || this.socket.isTransportReady()) {
+          this.schedulePassiveActiveRetry(initTimeoutMs)
+        }
+      }
+
+      return false
+    } finally {
+      this.socket.off('connection.update', onClose)
+    }
+  }
+
+  private schedulePassiveActiveRetry(
+    initTimeoutMs: number,
+    backgroundAttempt = 1,
+    delayMs = 5000,
+    maxBackgroundAttempts = 5
+  ): void {
+    this.clearPassiveIqRetryTimer()
+    if (
+      this.isManualDisconnect ||
+      this.isLoggingOut ||
+      !this.hasOpenedSession ||
+      this.isPassiveActive ||
+      (this.socket.connectionState === 'close' && !this.socket.isTransportReady())
+    ) {
+      return
+    }
+
+    this.emit(
+      'debug',
+      `[passive] Scheduling background sendPassiveIq('active') retry ${backgroundAttempt}/${maxBackgroundAttempts} in ${delayMs}ms`
+    )
+
+    this.passiveIqRetryTimer = setTimeout(() => {
+      this.passiveIqRetryTimer = null
+      if (
+        this.isManualDisconnect ||
+        this.isLoggingOut ||
+        !this.hasOpenedSession ||
+        this.isPassiveActive ||
+        (this.socket.connectionState === 'close' && !this.socket.isTransportReady())
+      ) {
+        return
+      }
+
+      void this.sendPassiveIq('active', initTimeoutMs)
+        .then(() => {
+          this.isPassiveActive = true
+          this.emit(
+            'debug',
+            `[passive] Background sendPassiveIq('active') retry ${backgroundAttempt}/${maxBackgroundAttempts} succeeded`
+          )
+        })
+        .catch((err) => {
+          const error = err instanceof Error ? err : new Error(String(err))
+          this.emit(
+            'debug',
+            `[passive] Background sendPassiveIq('active') retry ${backgroundAttempt}/${maxBackgroundAttempts} failed: ${error.message}`
+          )
+          if (this.listenerCount('error') > 0) {
+            this.emit('error', error)
+          }
+          if (backgroundAttempt < maxBackgroundAttempts) {
+            this.schedulePassiveActiveRetry(
+              initTimeoutMs,
+              backgroundAttempt + 1,
+              delayMs,
+              maxBackgroundAttempts
+            )
+          }
+        })
+    }, delayMs)
+    this.passiveIqRetryTimer.unref?.()
   }
 
   /**
@@ -3071,6 +3246,8 @@ export class WhatsAppClient extends EventEmitter {
     this.isManualDisconnect = false
     this.clearReconnectTimer()
     this.clearStableSessionTimer()
+    this.clearPassiveIqRetryTimer()
+    this.isPassiveActive = false
     this.hasOpenedSession = false
 
     if (this.config.autoResolveVersion && !this.config.version) {
@@ -4913,6 +5090,8 @@ export class WhatsAppClient extends EventEmitter {
     this.isManualDisconnect = true
     this.clearReconnectTimers()
     this.clearHistorySyncTimer()
+    this.clearPassiveIqRetryTimer()
+    this.isPassiveActive = false
     this.reconnectAttempts = 0
     this.isLoggingOut = true
     try {
@@ -5036,6 +5215,8 @@ export class WhatsAppClient extends EventEmitter {
     this.isManualDisconnect = true
     this.clearReconnectTimers()
     this.clearHistorySyncTimer()
+    this.clearPassiveIqRetryTimer()
+    this.isPassiveActive = false
     this.reconnectAttempts = 0
     this.clearQrTimer()
     this.socket.disconnect(error)

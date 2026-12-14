@@ -168,6 +168,8 @@ export interface SocketConfig {
   keepAliveIntervalMs?: number
   /** Imprimir QR Code no terminal automaticamente quando gerado */
   printQRInTerminal?: boolean
+  /** Enviar presença global `<presence type="available"/>` automaticamente ao conectar (Padrão: `true`) */
+  markOnlineOnConnect?: boolean
   /** Solicitar sincronização completa do histórico de conversas no pareamento inicial (Padrão: false) */
   syncFullHistory?: boolean
   /** Tempo máximo de inatividade (em ms) antes de emitir `'messaging-history.complete'` após abertura/chunks de histórico (Padrão: 15000ms) */
