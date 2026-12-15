@@ -28,6 +28,7 @@ export const DEFAULT_WA_WS_URL = 'wss://web.whatsapp.com/ws/chat'
  * Tempo limite padrão para consultas IQ em milissegundos (60 segundos, compatível com WhatsApp Web/Baileys).
  */
 export const DEFAULT_QUERY_TIMEOUT_MS = 60000
+const MAX_FRAME_INFLATE_BYTES = 32 * 1024 * 1024 // 32 MB
 
 /**
  * Gerenciador da camada de transporte WebSocket com suporte nativo a Noise Handshake e WABinary framing.
@@ -351,7 +352,19 @@ export class WhatsAppSocket extends EventEmitter {
       const flags = decrypted[0]!
       let payload = decrypted.slice(1)
       if ((flags & 2) !== 0) {
-        payload = new Uint8Array(inflateSync(payload))
+        try {
+          payload = new Uint8Array(
+            inflateSync(payload, { maxOutputLength: MAX_FRAME_INFLATE_BYTES })
+          )
+        } catch (inflateErr) {
+          const code = (inflateErr as NodeJS.ErrnoException)?.code
+          if (code === 'ERR_BUFFER_TOO_LARGE') {
+            throw new Error(
+              `Decompressed WABinary frame exceeds maxOutputLength (${MAX_FRAME_INFLATE_BYTES} bytes)`
+            )
+          }
+          throw inflateErr
+        }
       }
 
       const node = BinaryProtocol.decode(payload)

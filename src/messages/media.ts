@@ -1,9 +1,16 @@
 import { randomBytes, createCipheriv, createDecipheriv, createHmac, timingSafeEqual } from 'crypto'
+import { isIP } from 'node:net'
 import { Readable } from 'stream'
 import { sha256 } from '@noble/hashes/sha256'
 import { BinaryProtocol } from '../binary/index.js'
 import { CryptoEngine } from '../crypto/index.js'
 import { BrowserProfile } from '../safety/browser.js'
+import {
+  isBlockedInternalHostname,
+  isPrivateOrReservedIp,
+  readResponseBytesLimited,
+  safeFetch,
+} from '../utils/networkSecurity.js'
 import type { BinaryNode } from '../types/index.js'
 import { normalizeMessageContent, type WAMessage, type WAMessageContent } from './proto.js'
 
@@ -45,6 +52,8 @@ export interface DownloadMediaOptions {
   mediaConn?: MediaConnectionInfo
   /** Callback opcional para buscar/renovar `media_conn` quando as tentativas iniciais falham */
   refreshMediaConn?: (forceGet?: boolean) => Promise<MediaConnectionInfo>
+  /** Limite máximo em bytes para download de mídia (Padrão: 128 MB) */
+  maxBytes?: number
 }
 
 export interface EncryptedMediaResult {
@@ -94,6 +103,7 @@ const MEDIA_HKDF_INFO: Record<DownloadableMediaType, string> = {
 }
 
 const DEFAULT_MEDIA_HOST = 'https://mmg.whatsapp.net'
+const DEFAULT_MAX_MEDIA_BYTES = 128 * 1024 * 1024 // 128 MB
 
 function toUint8Array(input: Uint8Array | Buffer | string | undefined): Uint8Array | undefined {
   if (!input) return undefined
@@ -415,6 +425,8 @@ const NON_RETRYABLE_MEDIA_ERROR_PREFIXES = [
   'Invalid mediaKey length',
   'Unsupported media type for decryption',
   'Encrypted media buffer is too short',
+  'Response body exceeds maximum allowed size',
+  'Response content-length',
 ]
 
 function isDeterministicMediaIntegrityError(err: Error): boolean {
@@ -433,6 +445,51 @@ function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function normalizeMediaConnHostname(rawHost: string): string | null {
+  const trimmed = trimTrailingChar(rawHost.trim(), '/')
+  if (!trimmed) return null
+  if (trimmed.startsWith('http://')) return null
+  const candidateUrl = trimmed.startsWith('https://') ? trimmed : `https://${trimmed}`
+  try {
+    const parsed = new URL(candidateUrl)
+    if (parsed.protocol !== 'https:') return null
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+    if (!host || isBlockedInternalHostname(host)) return null
+    if (isIP(host) !== 0 && isPrivateOrReservedIp(host)) return null
+    return host
+  } catch {
+    return null
+  }
+}
+
+function isAllowedMediaCdnHostname(hostname: string, mediaConn?: MediaConnectionInfo): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!clean || isBlockedInternalHostname(clean)) return false
+  if (isIP(clean) !== 0 && isPrivateOrReservedIp(clean)) return false
+
+  if (
+    clean === 'whatsapp.net' ||
+    clean.endsWith('.whatsapp.net') ||
+    clean === 'whatsapp.com' ||
+    clean.endsWith('.whatsapp.com') ||
+    clean === 'fbcdn.net' ||
+    clean.endsWith('.fbcdn.net')
+  ) {
+    return true
+  }
+
+  if (mediaConn?.hosts) {
+    for (const host of mediaConn.hosts) {
+      const normalized = normalizeMediaConnHostname(host.hostname ?? '')
+      if (normalized && normalized === clean) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
 function buildDownloadCandidateUrls(
   downloadable: DownloadableMedia,
   mediaConn?: MediaConnectionInfo
@@ -444,8 +501,15 @@ function buildDownloadCandidateUrls(
     }
   }
 
-  if (downloadable.url && downloadable.url.startsWith('http')) {
-    addUnique(downloadable.url)
+  if (downloadable.url) {
+    try {
+      const parsed = new URL(downloadable.url)
+      if (parsed.protocol === 'https:' && isAllowedMediaCdnHostname(parsed.hostname, mediaConn)) {
+        addUnique(downloadable.url)
+      }
+    } catch {
+      // Ignora URL inválida
+    }
   }
 
   if (downloadable.directPath) {
@@ -456,14 +520,9 @@ function buildDownloadCandidateUrls(
 
     if (mediaConn?.hosts) {
       for (const host of mediaConn.hosts) {
-        const hostname = host.hostname?.trim()
-        if (!hostname) continue
-        const trimmedHost = trimTrailingChar(hostname, '/')
-        const base =
-          trimmedHost.startsWith('http://') || trimmedHost.startsWith('https://')
-            ? trimmedHost
-            : `https://${trimmedHost}`
-        addUnique(`${base}${normalizedPath}`)
+        const normalizedHost = normalizeMediaConnHostname(host.hostname ?? '')
+        if (!normalizedHost) continue
+        addUnique(`https://${normalizedHost}${normalizedPath}`)
       }
     }
   }
@@ -478,43 +537,45 @@ async function downloadAndDecryptFromUrl(
   fetchImpl: typeof fetch,
   timeoutMs: number,
   verifySha256: boolean,
+  maxBytes: number,
+  mediaConn?: MediaConnectionInfo,
   headers?: Record<string, string>
 ): Promise<Buffer> {
-  const controller = new AbortController()
-  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined
-
-  try {
-    const response = await fetchImpl(url, {
+  const { response } = await safeFetch(url, {
+    allowedProtocols: ['https:'],
+    isHostAllowed: (hostname) => isAllowedMediaCdnHostname(hostname, mediaConn),
+    fetchImpl,
+    timeoutMs,
+    maxRedirects: 5,
+    init: {
       method: 'GET',
       headers: {
         Origin: 'https://web.whatsapp.com',
         'User-Agent': BrowserProfile.getUserAgent(),
         ...(headers ?? {}),
       },
-      signal: controller.signal,
-    })
+    },
+  })
 
-    if (!response.ok) {
-      throw new MediaHttpError(response.status)
-    }
-
-    const arrayBuffer = await response.arrayBuffer()
-    const encryptedBytes = new Uint8Array(arrayBuffer)
-
-    return MediaCrypto.decryptMedia(
-      encryptedBytes,
-      downloadable.mediaKey!,
-      type,
-      verifySha256
-        ? {
-            fileEncSha256: downloadable.fileEncSha256,
-            fileSha256: downloadable.fileSha256,
-          }
-        : undefined
-    )
-  } finally {
-    if (timer) clearTimeout(timer)
+  if (!response.ok) {
+    throw new MediaHttpError(response.status)
   }
+
+  const encryptedBytes = await readResponseBytesLimited(response, maxBytes, {
+    throwOnExceed: true,
+  })
+
+  return MediaCrypto.decryptMedia(
+    encryptedBytes,
+    downloadable.mediaKey!,
+    type,
+    verifySha256
+      ? {
+          fileEncSha256: downloadable.fileEncSha256,
+          fileSha256: downloadable.fileSha256,
+        }
+      : undefined
+  )
 }
 
 async function fetchAndDecryptMediaBuffer(
@@ -535,6 +596,7 @@ async function fetchAndDecryptMediaBuffer(
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 30000
   const verifySha256 = options.verifySha256 ?? true
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_MEDIA_BYTES
   const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 0))
   const retryDelayMs = Math.max(0, options.retryDelayMs ?? 500)
 
@@ -558,6 +620,8 @@ async function fetchAndDecryptMediaBuffer(
             fetchImpl,
             timeoutMs,
             verifySha256,
+            maxBytes,
+            activeMediaConn,
             options.headers
           )
         } catch (err) {

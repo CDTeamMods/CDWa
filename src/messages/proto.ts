@@ -2830,21 +2830,33 @@ function encodeWebMessageInfo(msg: WAMessage): Uint8Array {
   return writer.finish()
 }
 
+const MAX_HISTORY_INFLATE_BYTES = 64 * 1024 * 1024 // 64 MB
+
 function maybeInflateHistoryPayload(raw: Uint8Array): Uint8Array {
   if (raw.length >= 2) {
     // Gzip magic bytes: 0x1f 0x8b
     if (raw[0] === 0x1f && raw[1] === 0x8b) {
       try {
-        return new Uint8Array(gunzipSync(raw))
-      } catch {
+        return new Uint8Array(gunzipSync(raw, { maxOutputLength: MAX_HISTORY_INFLATE_BYTES }))
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new Error(
+            `HistorySync gzip payload exceeds maxOutputLength (${MAX_HISTORY_INFLATE_BYTES} bytes)`
+          )
+        }
         return raw
       }
     }
     // Zlib header (CM=8, CINFO<=7, (CMF*256+FLG)%31===0)
     if ((raw[0]! & 0x0f) === 8 && (raw[0]! >> 4) <= 7 && ((raw[0]! << 8) | raw[1]!) % 31 === 0) {
       try {
-        return new Uint8Array(inflateSync(raw))
-      } catch {
+        return new Uint8Array(inflateSync(raw, { maxOutputLength: MAX_HISTORY_INFLATE_BYTES }))
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new Error(
+            `HistorySync zlib payload exceeds maxOutputLength (${MAX_HISTORY_INFLATE_BYTES} bytes)`
+          )
+        }
         return raw
       }
     }

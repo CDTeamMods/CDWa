@@ -1,4 +1,5 @@
 import type { LinkPreviewInput } from './types.js'
+import { safeFetch } from '../utils/networkSecurity.js'
 
 const DEFAULT_TIMEOUT_MS = 4000
 const MAX_HTML_BYTES = 512 * 1024 // 512 KB
@@ -8,6 +9,8 @@ const USER_AGENT = 'CDWA-LinkPreview/1.0 (+https://github.com/CDTeamMods/CDWa)'
 export interface GenerateLinkPreviewOptions {
   /** Tempo máximo de espera (em ms) para a requisição HTTP (padrão: 4000ms) */
   timeoutMs?: number
+  /** Implementação customizada de `fetch` (útil para testes) */
+  fetchImpl?: typeof fetch
 }
 
 /**
@@ -270,13 +273,17 @@ export async function generateLinkPreview(
     if (!matchedUrl) return undefined
 
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
-    const res = await fetch(matchedUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'user-agent': USER_AGENT,
-        accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+    const { response: res, finalUrl } = await safeFetch(matchedUrl, {
+      timeoutMs,
+      maxRedirects: 5,
+      allowedProtocols: ['http:', 'https:'],
+      fetchImpl: options?.fetchImpl,
+      init: {
+        method: 'GET',
+        headers: {
+          'user-agent': USER_AGENT,
+          accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        },
       },
     })
 
@@ -290,7 +297,7 @@ export async function generateLinkPreview(
     const html = await readLimitedText(res, MAX_HTML_BYTES)
     if (!html) return undefined
 
-    const effectiveUrl = res.url || matchedUrl
+    const effectiveUrl = res.url || finalUrl || matchedUrl
     const meta = parseHtmlMetadata(html, effectiveUrl)
 
     if (!meta.title && !meta.description && !meta.imageUrl) {
@@ -300,11 +307,15 @@ export async function generateLinkPreview(
     let jpegThumbnail: Uint8Array | undefined
     if (meta.imageUrl) {
       try {
-        const imgRes = await fetch(meta.imageUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(Math.min(timeoutMs, 2500)),
-          headers: { 'user-agent': USER_AGENT },
+        const { response: imgRes } = await safeFetch(meta.imageUrl, {
+          timeoutMs: Math.min(timeoutMs, 2500),
+          maxRedirects: 5,
+          allowedProtocols: ['http:', 'https:'],
+          fetchImpl: options?.fetchImpl,
+          init: {
+            method: 'GET',
+            headers: { 'user-agent': USER_AGENT },
+          },
         })
         const imgContentType = (imgRes.headers.get('content-type') ?? '').toLowerCase()
         if (imgRes.ok && imgContentType.startsWith('image/')) {

@@ -35,13 +35,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: "npm"
@@ -51,6 +51,9 @@ jobs:
 
       - name: Run lint and typecheck
         run: npm run lint
+
+      - name: Run tests
+        run: npm test
 
       - name: Build package
         run: npm run build
@@ -65,18 +68,22 @@ jobs:
 
       - name: Publish to NPM (Dry Run)
         if: ${{ inputs.dry_run }}
+        env:
+          NPM_TAG: ${{ inputs.npm_tag }}
         run: |
           echo "Simulando publicação no NPM (Dry-Run ativo)..."
-          npm publish --dry-run --access public --tag ${{ inputs.npm_tag }}
+          npm publish --dry-run --access public --tag "$NPM_TAG"
 
       - name: Publish to NPM (OIDC Trusted Publishing)
         if: ${{ !inputs.dry_run }}
+        env:
+          NPM_TAG: ${{ inputs.npm_tag }}
         run: |
-          npm publish --provenance --access public --tag ${{ inputs.npm_tag }}
+          npm publish --provenance --access public --tag "$NPM_TAG"
 
       - name: Create GitHub Release
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.versioning.outputs.version }}
           name: "Release ${{ steps.versioning.outputs.version }}"

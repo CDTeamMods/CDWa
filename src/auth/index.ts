@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import { CryptoEngine } from '../crypto/index.js'
 import type { AuthenticationCreds, AuthenticationState, SignalKeyStore } from '../types/index.js'
 import { promises as fs } from 'fs'
@@ -141,7 +141,7 @@ export function initAuthCreds(): AuthenticationCreds {
       keyId: 1,
       signature: signedSignature,
     },
-    registrationId: Math.floor(Math.random() * 16384),
+    registrationId: randomInt(1, 16384),
     advSecretKey: Buffer.from(randomBytes(32)).toString('base64'),
     registered: false,
     firstUnuploadedPreKeyId: 1,
@@ -177,20 +177,32 @@ export class EncryptedFileAuthState {
    * @internal
    */
   private async ensureDir(): Promise<void> {
-    await fs.mkdir(this.folderPath, { recursive: true })
+    await fs.mkdir(this.folderPath, { recursive: true, mode: 0o700 })
   }
 
   /**
    * Retorna o caminho absoluto do arquivo correspondente à chave solicitada,
-   * sanitizando caracteres inválidos no sistema de arquivos (ex.: `:` e `/` no Windows/POSIX).
+   * sanitizando caracteres inválidos no sistema de arquivos (ex.: `:`, `/`, `\` e `..`)
+   * e garantindo que o caminho final permaneça estritamente dentro de `this.folderPath`.
    *
    * @param filename - Nome da chave/arquivo sem extensão.
    * @returns Caminho completo do arquivo JSON no disco.
    * @internal
    */
   private getFilePath(filename: string): string {
-    const safeName = filename.replace(/\//g, '__').replace(/:/g, '-')
-    return path.join(this.folderPath, `${safeName}.json`)
+    if (!filename || filename.includes('\0')) {
+      throw new Error('Invalid auth state key')
+    }
+    const safeName = filename
+      .replace(/[/\\]/g, '__')
+      .replace(/\.\./g, '__')
+      .replace(/:/g, '-')
+    const resolvedBase = path.resolve(this.folderPath)
+    const filePath = path.resolve(resolvedBase, `${safeName}.json`)
+    if (!filePath.startsWith(resolvedBase + path.sep)) {
+      throw new Error('Invalid auth state file path: escapes auth directory')
+    }
+    return filePath
   }
 
   /**
@@ -227,9 +239,9 @@ export class EncryptedFileAuthState {
 
       if (this.passphrase) {
         const encrypted = CryptoEngine.encryptAtRest(new TextEncoder().encode(jsonString), this.passphrase)
-        await fs.writeFile(filePath, JSON.stringify(encrypted), 'utf-8')
+        await fs.writeFile(filePath, JSON.stringify(encrypted), { encoding: 'utf-8', mode: 0o600 })
       } else {
-        await fs.writeFile(filePath, jsonString, 'utf-8')
+        await fs.writeFile(filePath, jsonString, { encoding: 'utf-8', mode: 0o600 })
       }
     }
 

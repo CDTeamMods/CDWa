@@ -989,9 +989,8 @@ export class WhatsAppClient extends EventEmitter {
             qrGen.generate(qrString, { small: true })
           })
           .catch(() => {
-            console.log('📌 QR Code gerado:', qrString)
             console.log(
-              '💡 Dica: instale `qrcode-terminal` (npm install qrcode-terminal) para renderizar o QR Code graficamente no terminal.'
+              '📌 QR Code gerado (use o evento "connection.update" para obter a string do QR ou instale `qrcode-terminal` para renderizá-lo graficamente no terminal).'
             )
           })
       }

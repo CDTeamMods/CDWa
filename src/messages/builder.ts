@@ -2,6 +2,7 @@ import { BinaryProtocol } from '../binary/index.js'
 import { MediaCrypto, type MediaType, type MediaUploadResult } from './media.js'
 import { injectStickerExif, type StickerExifMetadata } from './webpExif.js'
 import { generateLinkPreview } from './linkPreview.js'
+import { readResponseBytesLimited, safeFetch } from '../utils/networkSecurity.js'
 import type {
   AnyMessageContent,
   LinkPreviewInput,
@@ -1004,12 +1005,15 @@ export class MessageBuilder {
     }
     if (typeof source === 'object' && source !== null) {
       if ('url' in source && typeof (source as { url?: unknown }).url === 'string') {
-        const res = await fetch((source as { url: string }).url)
+        const { response: res } = await safeFetch((source as { url: string }).url, {
+          allowedProtocols: ['http:', 'https:'],
+          timeoutMs: 30000,
+          maxRedirects: 5,
+        })
         if (!res.ok) {
           throw new Error(`Failed to fetch media URL: HTTP ${res.status}`)
         }
-        const arrayBuf = await res.arrayBuffer()
-        return new Uint8Array(arrayBuf)
+        return readResponseBytesLimited(res, 128 * 1024 * 1024, { throwOnExceed: true })
       }
       if ('stream' in source && (source as { stream?: unknown }).stream) {
         const stream = (source as { stream: NodeJS.ReadableStream }).stream
