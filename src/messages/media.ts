@@ -1,7 +1,7 @@
 import { randomBytes, createCipheriv, createDecipheriv, createHmac, timingSafeEqual } from 'crypto'
 import { isIP } from 'node:net'
 import { Readable } from 'stream'
-import { sha256 } from '@noble/hashes/sha256'
+import { sha256 } from '@noble/hashes/sha2.js'
 import { BinaryProtocol } from '../binary/index.js'
 import { CryptoEngine } from '../crypto/index.js'
 import { BrowserProfile } from '../safety/browser.js'

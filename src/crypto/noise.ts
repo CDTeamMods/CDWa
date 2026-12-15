@@ -1,6 +1,6 @@
 import protobuf from 'protobufjs'
 import { CryptoEngine } from './index.js'
-import { sha256 } from '@noble/hashes/sha256'
+import { sha256 } from '@noble/hashes/sha2.js'
 import type { KeyPair } from '../types/index.js'
 
 /**
