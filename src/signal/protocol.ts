@@ -1,7 +1,8 @@
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
+import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'crypto'
+import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from 'crypto'
 import protobuf from 'protobufjs'
 import type { KeyPair } from '../types/index.js'
 
@@ -91,7 +92,7 @@ export function unpadRandomMax16(bytes: Uint8Array): Uint8Array {
 }
 
 function hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
-  return new Uint8Array(createHmac('sha256', key).update(data).digest())
+  return hmac(sha256, key, data)
 }
 
 function concatBytes(...chunks: Uint8Array[]): Uint8Array {

@@ -1,8 +1,8 @@
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
-import { sha256 } from '@noble/hashes/sha2.js'
+import { sha256, sha512 } from '@noble/hashes/sha2.js'
 import { gcm } from '@noble/ciphers/aes.js'
-import { createCipheriv, createDecipheriv, createHash, pbkdf2, randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, pbkdf2, randomBytes } from 'crypto'
 import type { KeyPair } from '../types/index.js'
 
 const XEDDSA_HASH1_PREFIX = new Uint8Array(32).fill(0xff)
@@ -32,11 +32,11 @@ function modBigInt(a: bigint, m: bigint): bigint {
 }
 
 function sha512Chunks(...chunks: Uint8Array[]): Uint8Array {
-  const hash = createHash('sha512')
+  const hash = sha512.create()
   for (const chunk of chunks) {
     hash.update(chunk)
   }
-  return new Uint8Array(hash.digest())
+  return hash.digest()
 }
 
 /**

@@ -1069,7 +1069,8 @@ describe('WhatsAppClient Synchronization Events', () => {
     const fallbackFetch = vi.fn(async (url: string | URL) => {
       const urlStr = String(url)
       fallbackUrls.push(urlStr)
-      if (urlStr.includes('mmg-alt-cdn.whatsapp.net')) {
+      const parsedUrl = new URL(urlStr)
+      if (parsedUrl.hostname === 'mmg-alt-cdn.whatsapp.net') {
         return {
           ok: true,
           status: 200,

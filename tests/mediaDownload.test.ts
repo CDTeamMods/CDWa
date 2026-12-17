@@ -70,7 +70,8 @@ describe('Media Decryption & Download (downloadMediaMessage / downloadContentFro
       const urlStr = String(url)
       calledUrls.push(urlStr)
       // Simula URL expirada (410) e sucesso via fallback no directPath em mmg.whatsapp.net
-      if (urlStr.includes('expired-mmg.whatsapp.net')) {
+      const parsedUrl = new URL(urlStr)
+      if (parsedUrl.hostname === 'expired-mmg.whatsapp.net') {
         return { ok: false, status: 410, arrayBuffer: async () => new ArrayBuffer(0) } as Response
       }
       return {
@@ -255,7 +256,8 @@ describe('Media Decryption & Download (downloadMediaMessage / downloadContentFro
     const mockFetch = vi.fn(async (url: string | URL) => {
       const urlStr = String(url)
       calledUrls.push(urlStr)
-      if (urlStr.includes('mmg-f2.whatsapp.net')) {
+      const parsedUrl = new URL(urlStr)
+      if (parsedUrl.hostname === 'mmg-f2.whatsapp.net') {
         return {
           ok: true,
           status: 200,
@@ -346,7 +348,8 @@ describe('Media Decryption & Download (downloadMediaMessage / downloadContentFro
     const mockFetch = vi.fn(async (url: string | URL) => {
       const urlStr = String(url)
       calledUrls.push(urlStr)
-      if (urlStr.includes('mmg-bare.whatsapp.net')) {
+      const parsedUrl = new URL(urlStr)
+      if (parsedUrl.hostname === 'mmg-bare.whatsapp.net') {
         return {
           ok: true,
           status: 200,

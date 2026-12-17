@@ -959,8 +959,8 @@ describe('deleteMessage, editMessage e autoLinkPreview no WhatsAppClient', () =>
     })
 
     const mockFetch = vi.fn(async (url: string | URL) => {
-      const urlStr = String(url)
-      if (urlStr.includes('mmg.whatsapp.net')) {
+      const parsedUrl = new URL(String(url))
+      if (parsedUrl.hostname === 'mmg.whatsapp.net') {
         return new Response(
           JSON.stringify({
             url: 'https://mmg.whatsapp.net/v/t62.7118-24/batch-image.enc',
